@@ -1,58 +1,155 @@
-## Roadmap du projet
+# Netvue Bridge — instructions communes aux agents
 
-Le fichier `docs/roadmap.md` constitue la feuille de route principale du projet.
+Source unique des instructions partagées par Claude Code, GitHub Copilot et
+Codex. Les fichiers propres à un outil (`CLAUDE.md`, `.claude/`,
+`.github/agents/`) ne répètent pas ces règles : ils y renvoient.
 
-Tous les agents doivent :
+## Projet
 
-- Consulter la roadmap avant de commencer une tâche importante.
-- Tenir compte des fonctionnalités existantes, prévues et de leurs dépendances.
-- Mettre à jour la roadmap lorsque leur travail modifie réellement l'avancement du projet.
-- Ajouter les nouveaux besoins ou problèmes importants identifiés.
-- Distinguer les fonctionnalités implémentées, testées hors ligne et validées en conditions réelles.
-- Ne jamais déclarer une fonctionnalité terminée sans preuve.
-- Éviter les doublons et les informations obsolètes.
-- Conserver une roadmap concise et facile à comprendre.
+Passerelle locale Netvue Vigil LAN → H.264/RTSP (MediaMTX) → Home Assistant.
 
-La roadmap doit refléter l'état réel du projet, sans devenir un journal détaillé des modifications.
+- Go : `cmd/netvue-bridge/` (commandes), `internal/netvue/` (protocole et
+  médias, simulateur `netvuetest`), `internal/manager/` (sessions
+  multi-caméra, API, WebRTC, enregistrement).
+- Python : intégration HA `custom_components/netvue_local/` (carte JS dans
+  `frontend/`) et service IA `ai-service/`.
+- Déploiement Docker/Portainer : `deployment/`, `Dockerfile`.
+- `archive/` : ancienne passerelle Python, historique uniquement.
+- `docs/` : documentation active ; `findings/` : rapports de phase.
 
-## Documentation technique de référence
+Le logiciel doit rester simple, fiable, performant, économe, facile à
+installer avec Portainer, multi-caméra et facile à maintenir.
+**Objectif : la solution la plus simple qui répond correctement au besoin ;
+qualité et fiabilité prioritaires.**
 
-Le projet possède une documentation détaillée du protocole Netvue.
+## Principes de développement
 
-Fichiers de référence :
+Ordre de décision : **REUSE → REPLACE → SIMPLIFY → IMPLEMENT**.
 
-- `docs/netvue-protocol.md` : protocole réseau, commandes,
-  paquets et formats audio/vidéo.
-- `docs/netvue-lan-client-spec.md` : spécification complète
-  permettant de reconstruire un client LAN Netvue.
-- `docs/roadmap.md` : fonctionnalités, priorités et avancement.
+1. **Reuse** : réutiliser ce qui existe (code du dépôt, bibliothèque standard,
+   dépendances présentes, capacités natives de Go, HA, MediaMTX, FFmpeg).
+2. **Replace** : remplacer une logique maison complexe par une bibliothèque
+   spécialisée fiable ou une capacité native lorsque c'est plus simple.
+3. **Simplify** : examiner ce qui peut être supprimé, fusionné ou simplifié
+   avant d'ajouter quoi que ce soit.
+4. **Implement** : écrire seulement ensuite le code nécessaire, au plus simple.
 
-Avant toute modification concernant :
+- Rechercher la cause profonde ; ne pas contourner un symptôme, masquer une
+  erreur ni rendre récupérable une erreur critique sans justification.
+- Minimiser abstractions, constantes, dépendances, duplications et états.
+  Toute complexité nouvelle doit être justifiée par un besoin démontré.
+- Une seule implémentation par responsabilité : migrer les appelants puis
+  supprimer réellement l'ancien code ; pas de couche de compatibilité interne
+  permanente. Les compatibilités expérimentales ne sont pas obligatoires.
+- Ne pas refactoriser pour rendre différent : chaque changement apporte un
+  bénéfice concret (simplicité, fiabilité, performance, lisibilité,
+  maintenabilité).
+- Ne pas reproduire les anciennes architectures, budgets et superviseurs
+  expérimentaux.
+- Commenter uniquement les comportements non évidents.
 
-- La découverte des caméras.
-- L'authentification.
-- Les connexions TCP/UDP.
-- Le protocole Netvue.
-- La réception audio ou vidéo.
-- Le talkback.
-- La synchronisation.
-- Les sessions et reconnexions.
+## Tests et vérification
 
-L'agent doit consulter les documents techniques pertinents.
+- Vérifier le comportement existant avant de le modifier. Un correctif
+  commence, si possible, par un test qui reproduit le défaut (simulateur
+  `internal/netvue/netvuetest`, faux gestionnaire HA de `tests/ha/harness.py`,
+  fuzzing).
+- Tester les erreurs, cas limites et comportements concurrents pertinents ;
+  vérifier l'intégration lorsque plusieurs composants sont concernés.
+- Stratégie et commandes : [docs/testing.md](docs/testing.md). Avant de
+  conclure, exécuter au minimum les contrôles CI des zones modifiées : Go
+  (`go vet`, `go test`, `go test -race`), HA (`ruff`, `pytest`), carte
+  (`node --test`), workflows (`actionlint`).
+- Ne pas ignorer un test intermittent parce qu'un rejeu réussit. Un fuzz en
+  échec conserve son entrée `testdata/fuzz/…` comme test de régression.
+- Un test synthétique ne prouve ni la compatibilité réelle ni la stabilité
+  prolongée.
 
-Il doit distinguer :
+## Autonomie
 
-1. Les comportements confirmés par l'analyse APK.
-2. Les comportements confirmés sur une caméra réelle.
-3. Les choix spécifiques à l'implémentation Go.
-4. Les hypothèses encore non vérifiées.
+Sans nouvelle confirmation, l'agent peut lire et modifier le dépôt, développer,
+créer ou supprimer des fichiers du projet, installer des outils de
+développement, faire des recherches techniques, exécuter les tests locaux et
+synthétiques, utiliser des sous-agents et corriger les problèmes identifiés.
 
-Ne jamais remplacer une information vérifiée par une supposition.
+- Une demande d'implémentation autorise les modifications locales
+  nécessaires : ne pas s'arrêter à un diagnostic.
+- Vérifier l'état Git avant de travailler ; préserver les changements non
+  commités de l'utilisateur.
+- Ne pas multiplier les confirmations pour les choix techniques ordinaires ;
+  poursuivre les étapes sûres et autorisées.
 
-Si une nouvelle découverte remet en question la documentation,
-vérifier les preuves puis mettre à jour les documents concernés.
+## Sécurité et opérations réelles
 
-Ne pas dupliquer inutilement les informations.
+Protections proportionnées aux risques réels (authentification des caméras,
+secrets, réseau, sessions concurrentes, ressources, processus, erreurs
+critiques), sans protections redondantes.
+
+Une **autorisation explicite** est nécessaire pour :
+
+- contacter une caméra réelle ou un compte/service cloud Netvue ;
+- modifier un firmware ou les paramètres permanents d'une caméra ;
+- modifier, redémarrer ou déployer un service de production (stack
+  Portainer, Docker, Home Assistant installé) ;
+- supprimer ou remplacer des données réelles ;
+- publier du code ou des images (un push sur `main` publie les images GHCR).
+
+L'autorisation désigne les caméras, les opérations et les limites ; elle peut
+couvrir une tâche ou une phase. Tests réels : durée et tentatives bornées, une
+seule session à la fois, aucune reconnexion illimitée, arrêt propre.
+Diagnostics passifs du serveur via l'accès SSH configuré : lecture seule.
+
+Ne jamais contourner une restriction d'accès, publier ou journaliser un
+secret (clés, mots de passe, jetons), exposer un flux sur Internet sans
+autorisation. Masquer identifiants, Device IDs, adresses MAC et clés dans les
+rapports. Préserver les données expérimentales tant que leur abandon n'est
+pas autorisé.
+
+## Protocole Netvue
+
+Références : `docs/netvue-protocol.md` (protocole, commandes, paquets,
+formats audio/vidéo), `docs/netvue-lan-client-spec.md` (spécification d'un
+client LAN), `docs/netvue-connections-and-reconnection.md`.
+
+Avant toute modification touchant la découverte, l'authentification, les
+connexions TCP/UDP, le protocole, la réception audio ou vidéo, le talkback,
+la publication RTP/RTSP/WebRTC, la synchronisation, les sessions ou les
+reconnexions : lire les sections pertinentes de ces documents, les tests et
+les rapports existants. Distinguer :
+
+1. les comportements confirmés par l'analyse APK ;
+2. les comportements confirmés sur une caméra réelle ;
+3. les choix propres à l'implémentation Go ;
+4. les hypothèses non vérifiées.
+
+Ne jamais remplacer une information vérifiée par une supposition ni inventer
+un champ, une constante ou une structure. Une chaîne trouvée dans un binaire
+est un indice, pas une communication observée. Si une découverte vérifiée
+contredit la documentation, mettre à jour les documents concernés.
+
+## Documentation et roadmap
+
+`docs/roadmap.md` est la feuille de route principale.
+
+- La consulter avant une tâche importante ; tenir compte des fonctionnalités
+  existantes, prévues et de leurs dépendances.
+- La mettre à jour lorsque l'avancement change réellement, avec les nouveaux
+  besoins ou problèmes importants.
+- Distinguer implémenté, testé hors ligne et validé en conditions réelles ;
+  ne jamais déclarer une fonctionnalité terminée sans preuve.
+- La garder concise : état réel, pas journal des modifications.
+
+Pour une phase importante, créer ou actualiser un seul
+`findings/phaseXX-description.md` : objectif, décisions, modifications,
+tests, état final, limites. Documentation concise, fidèle au code, sans
+répétition entre fichiers.
+
+## Communication
+
+Répondre en français clair. Distinguer faits vérifiés et hypothèses ; ne
+jamais inventer un résultat ni présenter un test non exécuté comme réussi.
+Bilans courts orientés résultat, avec un verdict distinct pour le code hors
+ligne et pour la validation réelle ou le déploiement.
 
 ## graphify
 
@@ -65,9 +162,4 @@ Rules:
 - Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
-- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
-
-# graphify
-- **graphify** (`.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
-When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost, about 10 s). The graph is local (graphify-out/ is git-ignored); `.graphifyignore` excludes archived and third-party content.
