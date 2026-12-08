@@ -54,9 +54,10 @@ supervisée peut reconnecter, sans exposer dans HA la cause de chaque erreur
 transitoire.
 
 Les capteurs **Images par seconde**, **Débit vidéo** (kbit/s reçus de la
-caméra) et **Résolution** décrivent le flux principal ; ils sont
-indisponibles tant que le pont n'a pas reçu d'image. Sous 3 images/s, la
-caméra n'envoie que des images-clés. Le niveau Wi-Fi annoncé par la caméra
+caméra) et **Résolution** décrivent le flux principal. Sans vidéo, la cadence
+et le débit valent 0 et la résolution est indisponible ; le débit est aussi
+indisponible avec un pont antérieur à 0.4.2. Sous 3 images/s, la caméra
+n'envoie que des images-clés. L'intégration exige Home Assistant 2026.11. Le niveau Wi-Fi annoncé par la caméra
 n'est pas exposé : son unité est inconnue et les caméras testées annoncent 0.
 
 Le micro du lecteur natif (Labs **Two-way audio**, Home Assistant 2026.11 ou
@@ -118,7 +119,7 @@ toute demande explicite de 80 × 80, pas uniquement à ce badge. Les autres
 captures ne sont pas rendues carrées et HA peut les réduire proportionnellement.
 Le flux vidéo principal n'est pas modifié.
 
-### Carte Lovelace `netvue-camera-card` (seul lecteur interactif)
+### Carte Lovelace `netvue-camera-card`
 
 L'intégration sert la carte `netvue-camera-card` (dossier `frontend/`, sans
 étape de build) et l'ajoute automatiquement aux modules JS de Home Assistant,
@@ -168,10 +169,9 @@ en sourdine si le navigateur l'exige. Le micro est relâché dès que le bouton,
 la page, la fenêtre ou la connexion se ferme. Le navigateur demande
 l'autorisation du micro ; HTTPS est requis hors de `localhost`.
 
-La carte est le seul lecteur interactif : il n'y a plus d'option WebRTC ni
-micro, et la capacité native HA `two_way_audio` n'est plus exposée. Le
-lecteur natif de HA ne sert plus que pour les aperçus ; RTSP et `stream_source`
-restent disponibles pour les intégrations externes. Les anciennes options
+La caméra déclare aussi la capacité native HA `two_way_audio` : le lecteur
+natif offre le micro avec la préversion Labs et en HTTPS. RTSP et
+`stream_source` restent disponibles pour les intégrations externes. Les anciennes options
 `webrtc_enabled` et `experimental_talkback` sont retirées silencieusement des
 entrées existantes.
 

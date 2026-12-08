@@ -90,7 +90,7 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	manager.observeSession(second, secondDone, netvue.SessionEvent{FrameAt: now, FrameRate: 0.8, BitrateKbps: 950, Width: 1920, Height: 1080})
 	camera, _ := manager.Camera(first.Host)
 	if camera.Health.State != "degraded" || camera.Health.DowntimeSeconds < 15 || camera.Health.FrameRate != 0 ||
-		camera.Health.BitrateKbps != 0 {
+		camera.Health.BitrateKbps != 0 || camera.Health.Width != 0 {
 		t.Fatalf("stalled camera = %+v", camera.Health)
 	}
 	for range 3 {

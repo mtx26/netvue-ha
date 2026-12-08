@@ -280,8 +280,8 @@ d'enregistrement. HA le garde désormais dans son stockage privé et le renvoie
 au pont au démarrage et quand le pont a redémarré (détecté par le réajout de
 la caméra à son registre).
 
-Restent à faire : état du sous-flux dans le diagnostic, essai de
-`two_way_audio` natif.
+Restent à faire : état du sous-flux dans le diagnostic, essai réel du
+`two_way_audio` natif (déclaré en 0.4.2).
 
 ## Vérification hors ligne (état final)
 

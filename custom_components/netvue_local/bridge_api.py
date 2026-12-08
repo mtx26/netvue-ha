@@ -88,8 +88,9 @@ class CameraHealth(NamedTuple):
     last_error: str | None
     # Published frames per second; under 3, keyframes only. Absent from older bridges.
     frame_rate: float = 0.0
-    # Received video bitrate and published resolution (zero before the first SPS).
-    bitrate_kbps: float = 0.0
+    # Received video bitrate (None from older bridges) and published resolution
+    # (zero before the first SPS).
+    bitrate_kbps: float | None = None
     width: int = 0
     height: int = 0
 
@@ -185,11 +186,11 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
     port = data.get("connection_port")
     health = data.get("health")
     if health is not None:
-        get = health.get if isinstance(health, dict) else lambda _key, _default: None
-        frame_rate, bitrate = get("frame_rate", 0.0), get("bitrate_kbps", 0.0)
-        width, height = get("width", 0), get("height", 0)
-        if (not isinstance(health, dict)
-                or health.get("state") not in (
+        if not isinstance(health, dict):
+            raise BridgeError("Bridge returned invalid camera health")
+        frame_rate, bitrate = health.get("frame_rate", 0.0), health.get("bitrate_kbps")
+        width, height = health.get("width", 0), health.get("height", 0)
+        if (health.get("state") not in (
                     "connected", "degraded", "reconnecting", "unavailable", "recovered"
                 )
                 or (health.get("last_frame_at") is not None
@@ -202,13 +203,13 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
                 or (health.get("last_error") is not None
                     and not isinstance(health["last_error"], str))
                 or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
-                       for value in (frame_rate, bitrate))
+                       for value in (frame_rate, 0 if bitrate is None else bitrate))
                 or any(type(value) is not int or value < 0 for value in (width, height))):
             raise BridgeError("Bridge returned invalid camera health")
         health = CameraHealth(
             health["state"], health.get("last_frame_at"), health["reconnection_count"],
             health["downtime_seconds"], health.get("last_error"), float(frame_rate),
-            float(bitrate), width, height,
+            None if bitrate is None else float(bitrate), width, height,
         )
     return SessionStatus(
         data["state"], data.get("error"), _camera_metadata(data.get("metadata")),

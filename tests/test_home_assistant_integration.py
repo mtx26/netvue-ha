@@ -480,14 +480,15 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diagnostic.extra_state_attributes["downtime_seconds"], 12.5)
         self.assertNotIn("frame_rate", diagnostic.extra_state_attributes)
         self.assertEqual(frame_rate.native_value, 0.8)
-        self.assertEqual(bitrate.native_value, 0.0)
+        self.assertFalse(bitrate.available)  # older bridge: no bitrate
         self.assertFalse(resolution.available)  # no SPS yet
 
         health = CameraHealth("connected", "2026-01-01T00:00:00Z", 0, 0, None, 14.94, 950.46,
                               1920, 1080)
         coordinator.data = CameraData(SessionStatus("supervising", None, health=health), True)
-        self.assertEqual(frame_rate.native_value, 14.9)
-        self.assertEqual(bitrate.native_value, 950)
+        self.assertEqual(frame_rate.native_value, 14.94)
+        self.assertTrue(bitrate.available)
+        self.assertEqual(bitrate.native_value, 950.46)
         self.assertTrue(resolution.available)
         self.assertEqual(resolution.native_value, "1920×1080")
 

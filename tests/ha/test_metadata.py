@@ -199,6 +199,9 @@ class MetadataParsingTests(unittest.IsolatedAsyncioTestCase):
         del response.json.return_value["health"]["frame_rate"]
         session = await _camera_response(response, HOST, STREAM_NAME)
         self.assertEqual(session.health.frame_rate, 0.0)
+        del response.json.return_value["health"]["bitrate_kbps"]
+        session = await _camera_response(response, HOST, STREAM_NAME)
+        self.assertIsNone(session.health.bitrate_kbps)
         response.json.return_value["health"]["frame_rate"] = -1
         with self.assertRaises(BridgeError):
             await _camera_response(response, HOST, STREAM_NAME)

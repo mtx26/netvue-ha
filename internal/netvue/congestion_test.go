@@ -16,6 +16,7 @@ import (
 type deltaCountingPublisher struct {
 	frames atomic.Uint64
 	deltas atomic.Uint64
+	bytes  atomic.Uint64
 }
 
 func (p *deltaCountingPublisher) Push(accessUnit []byte, _ uint32) error {
@@ -27,13 +28,14 @@ func (p *deltaCountingPublisher) Push(accessUnit []byte, _ uint32) error {
 		p.deltas.Add(1)
 	}
 	p.frames.Add(1)
+	p.bytes.Add(uint64(len(accessUnit)))
 	return nil
 }
 func (p *deltaCountingPublisher) PushAudio(audioFrame, *audioParameters) error { return nil }
 func (p *deltaCountingPublisher) PublishedFrames() uint64                      { return p.frames.Load() }
 func (p *deltaCountingPublisher) CurrentPublicationFrames() uint64             { return p.frames.Load() }
 func (p *deltaCountingPublisher) Generation() uint64                           { return 1 }
-func (p *deltaCountingPublisher) Resolution() (int, int)                       { return 0, 0 }
+func (p *deltaCountingPublisher) Resolution() (int, int)                       { return 640, 360 }
 
 type congestionCase struct {
 	camera    *netvuetest.Camera
@@ -237,8 +239,13 @@ func TestLiveObservationReportsFrameRateAndBitrate(t *testing.T) {
 			t.Fatalf("frame rate = %.1f, want about 100", event.FrameRate)
 		}
 		// The bitrate counts the access units the camera sent over the same interval.
-		if event.BitrateKbps <= 0 {
-			t.Fatalf("bitrate = %.1f kbit/s, want the received video bitrate", event.BitrateKbps)
+		meanBytes := float64(c.publisher.bytes.Load()) / float64(c.publisher.frames.Load())
+		want := event.FrameRate * meanBytes * 8 / 1000
+		if event.BitrateKbps < want/2 || event.BitrateKbps > want*2 {
+			t.Fatalf("bitrate = %.1f kbit/s, want about %.1f", event.BitrateKbps, want)
+		}
+		if event.Width != 640 || event.Height != 360 {
+			t.Fatalf("resolution = %dx%d, want the publisher's 640x360", event.Width, event.Height)
 		}
 	case <-c.ctx.Done():
 		t.Fatal("no frame rate observed")

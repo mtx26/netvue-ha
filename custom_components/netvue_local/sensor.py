@@ -151,10 +151,11 @@ class NetvueFrameRateSensor(_VideoSensor):
     _key = "frame_rate"
     _attr_native_unit_of_measurement = "fps"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
 
     @property
     def native_value(self) -> float | None:
-        return round(self._health.frame_rate, 1) if self._health else None
+        return self._health.frame_rate if self._health else None
 
 
 class NetvueBitrateSensor(_VideoSensor):
@@ -162,10 +163,15 @@ class NetvueBitrateSensor(_VideoSensor):
     _attr_device_class = SensorDeviceClass.DATA_RATE
     _attr_native_unit_of_measurement = UnitOfDataRate.KILOBITS_PER_SECOND
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
 
     @property
-    def native_value(self) -> int | None:
-        return round(self._health.bitrate_kbps) if self._health else None
+    def available(self) -> bool:
+        return super().available and self._health.bitrate_kbps is not None
+
+    @property
+    def native_value(self) -> float | None:
+        return self._health.bitrate_kbps if self._health else None
 
 
 class NetvueResolutionSensor(_VideoSensor):
