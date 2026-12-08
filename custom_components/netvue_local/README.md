@@ -5,7 +5,7 @@ effectue découverte LAN, login et réception vidéo.
 
 ## Installation
 
-- Pont Go et MediaMTX sur le même nœud et réseau host que HA : MediaMTX
+- Pont Go sur le même nœud et réseau host que HA : flux RTSP du pont
   `127.0.0.1:8554`, API `127.0.0.1:8765`.
 - L'IPv4 de `NETVUE_SOURCE` doit couvrir le réseau des caméras.
 - Ne publiez pas ces ports : API sans authentification distincte.
@@ -15,7 +15,7 @@ personnalisé de catégorie **Intégration**, installer **Netvue Local**, puis
 redémarrer Home Assistant. Le dépôt doit être public.
 
 Suivre le [guide Portainer](../../deployment/go-portainer.md) pour installer le
-pont Go et MediaMTX.
+pont Go et Frigate.
 
 ## Ajouter et gérer une caméra
 
@@ -44,7 +44,7 @@ Cette opération démarre une session caméra. Une entrée HA restaurée peut
 essai ou redémarrage. HA ne parle pas le protocole Netvue.
 
 Une session et un superviseur Go sont gérés par entrée ; le nombre maximal
-n'est pas fixé et la capacité dépend des ressources/caméras/MediaMTX. Le
+n'est pas fixé et la capacité dépend des ressources et des caméras. Le
 registre Go est volatil, HA restaure ses entrées. L'entité caméra lit via HA
 Stream ; le capteur binaire indique la disponibilité SDP RTSP/H.264. Le
 capteur **Session** expose l'état du superviseur et une catégorie d'erreur
@@ -53,9 +53,30 @@ arrêté ou en échec et ne garantit pas la disponibilité immédiate du flux. U
 supervisée peut reconnecter, sans exposer dans HA la cause de chaque erreur
 transitoire.
 
-L'interrupteur **Détection IA** et la page **Détection IA** des paramètres
-partagent le même réglage par caméra. L'état choisi est conservé après
-rechargement de l'intégration et réappliqué au service IA.
+### Détection d'objets : Frigate
+
+L'intégration ne fait pas de détection d'objets (ni IA, ni zones, ni
+déclencheurs, ni notifications d'événements). Utiliser
+[Frigate](https://docs.frigate.video/) et son
+[intégration Home Assistant](https://docs.frigate.video/integrations/home-assistant),
+installés à part, avec comme source le flux RTSP publié par le pont.
+Après mise à jour, les anciennes entités IA et de zones d'une entrée existante
+restent orphelines dans le registre : les supprimer depuis Home Assistant. Les
+anciennes options IA enregistrées dans l'entrée sont ignorées.
+
+### Enregistrement et relecture : Frigate
+
+L'intégration n'enregistre pas : ni enregistrement manuel ou continu, ni frise
+de relecture, ni vidéos protégées, ni médiathèque HA. Frigate enregistre le
+flux RTSP du pont ; relecture, clips et exports passent par Frigate et son
+intégration Home Assistant, ou par la carte
+[Advanced Camera Card](https://github.com/dermotduffy/advanced-camera-card)
+pour une chronologie dans un tableau de bord.
+Depuis la version 0.4.0, les anciennes entités d'enregistrement d'une entrée
+existante (interrupteur, capteur et boutons) restent orphelines dans le
+registre : les supprimer depuis Home Assistant. Les anciens réglages de
+conservation et de stockage sont ignorés ; l'intégration ne migre ni ne
+supprime les enregistrements déjà écrits.
 
 ### Métadonnées locales et diagnostic
 
@@ -101,32 +122,6 @@ entity: camera.ma_camera
 name: Entrée   # facultatif
 ```
 
-Le voyant **REC** apparaît lorsque l'enregistrement est demandé et que le flux
-est disponible. En mode continu, le bouton d'enregistrement manuel est masqué ;
-le mode continu se règle avec l'interrupteur de la caméra dans Home Assistant.
-Sinon, le bouton permet de démarrer ou d'arrêter l'enregistrement manuel.
-L'icône d'historique ouvre une chronologie dans la carte. Sur la vidéo, les
-commandes permettent de revenir au **DIRECT**, de sauter de 15 secondes,
-de reculer de 10 minutes ou d'une heure, de choisir une date, de télécharger
-le segment et d'afficher toute la carte en plein écran avec la chronologie. Le voyant
-REC n'est affiché que sur le direct. La frise indique en vert les périodes
-enregistrées et affiche l'heure du curseur. Elle couvre au maximum 24 heures,
-coupures comprises ; une date plus ancienne déplace cette fenêtre sans effacer
-les enregistrements. La conservation dépend de la rétention configurée (sept
-jours par défaut), de la limite de stockage et des enregistrements
-effectivement présents. Les segments contigus s'enchaînent ;
-une coupure est signalée. Le segment en cours devient lisible après écriture d'une partie
-complète, puis le lecteur attend environ dix secondes de nouvelles images
-avant de reprendre. **Retour au direct**
-réouvre le flux en direct. **Télécharger** exporte le segment sélectionné ;
-les enregistrements restent également accessibles dans la médiathèque HA.
-
-Le voyant reflète l'état rapporté par le pont et ne confirme pas à lui seul
-que les fichiers ont été écrits correctement. L'export est préparé sur le
-volume des enregistrements avant lecture : il peut nécessiter du temps et jusqu'à
-1 Gio d'espace temporaire par demande, avec deux préparations simultanées au
-maximum. Le parcours réel reste à valider.
-
 La version 0.2.2 corrige le plantage `Illegal invocation` du lecteur. La
 version 0.2.3 ajoute le plein écran et deux cartes Lovelace complémentaires.
 La version 0.2.4 corrige l'ajout de la synthèse d'état sans configuration :
@@ -150,17 +145,19 @@ de Home Assistant, sans saisir de YAML : choix d'une caméra pour le lecteur,
 sélection multiple pour le mur et pour la synthèse d'état. Le YAML reste
 disponible pour les réglages avancés.
 
-La carte ouvre **une seule** `RTCPeerConnection` pour la vidéo H.264, l'audio
-caméra (Opus) et le push-to-talk, via les commandes WebSocket natives de HA
-(`camera/webrtc/offer`, `camera/webrtc/candidate`, `camera/webrtc/get_client_config`)
-et le fournisseur `webrtc.py`. La vidéo démarre seule, en sourdine si le
-navigateur l'exige ; le bouton haut-parleur active le son de la même balise
-`<video>`. Survoler ou sélectionner cette commande affiche le réglage de
-volume. Le bouton « Maintenir pour parler » (souris, tactile, Espace ou
-Entrée) remplace la piste micro par `replaceTrack` : aucune renégociation, aucun
-nouveau lecteur, la vidéo n'est jamais interrompue. Le micro est relâché dès
-que le bouton, la page, la fenêtre ou la connexion se ferme. Le navigateur
-demande l'autorisation du micro ; HTTPS est requis hors de `localhost`.
+La vidéo, le son de la caméra et le micro passent par le **go2rtc intégré à
+Home Assistant**, à partir du `stream_source` RTSP de l'entité, avec les
+commandes WebSocket natives (`camera/webrtc/offer`, `camera/webrtc/candidate`,
+`camera/webrtc/get_client_config`) ; l'intégration n'enregistre aucun
+fournisseur WebRTC ni commande WebSocket et ajoute seulement les serveurs TURN
+du pont à la configuration ICE (transmise par HA au navigateur et à go2rtc).
+go2rtc doit être actif : il l'est avec `default_config:` (configuration par
+défaut) ou une section `go2rtc:` ; sans lui, la carte n'a ni image ni micro et
+réessaie jusqu'à ce qu'il soit prêt. Le push-to-talk utilise la même connexion
+WebRTC que la vidéo (voir « Signalisation WebRTC »). La vidéo démarre seule,
+en sourdine si le navigateur l'exige. Le micro est relâché dès que le bouton,
+la page, la fenêtre ou la connexion se ferme. Le navigateur demande
+l'autorisation du micro ; HTTPS est requis hors de `localhost`.
 
 La carte est le seul lecteur interactif : il n'y a plus d'option WebRTC ni
 micro, et la capacité native HA `two_way_audio` n'est plus exposée. Le
@@ -188,24 +185,6 @@ Afficher plusieurs flux simultanément augmente
 l'utilisation du réseau et des ressources ; limiter la liste aux caméras à
 surveiller en même temps.
 
-### Bibliothèque `netvue-protected-card`
-
-Ajouter la carte suivante au tableau de bord pour consulter les vidéos
-protégées de toutes les caméras Netvue configurées :
-
-```yaml
-type: custom:netvue-protected-card
-```
-
-La bibliothèque permet de filtrer par caméra, date locale, catégorie et
-origine, de lire ou télécharger une vidéo et de confirmer sa suppression.
-Elle affiche aussi l'espace libre du stockage protégé et son état.
-L'historique IA conserve les 1 000 derniers événements reçus par caméra dans
-Home Assistant. Les événements manqués pendant une interruption ne peuvent
-être récupérés que s'ils figurent encore dans le tampon du service IA.
-Les prévisualisations utilisent le lecteur vidéo du navigateur : l'affichage
-de la première image dépend de sa prise en charge du MP4.
-
 ### Synthèse d'état `netvue-camera-status-card`
 
 La synthèse regroupe la disponibilité, la session et, facultativement, le
@@ -226,19 +205,18 @@ facultatifs. Le compteur « disponibles » repose sur le capteur
 **Caméra indisponible**. Sans bloc `cameras`, la carte tente de retrouver
 automatiquement les entités liées à chaque caméra Netvue.
 
-La caméra Netvue est traitée en **demi-duplex** : pendant le push-to-talk,
-le pont coupe l'audio caméra envoyé à ce navigateur. Plusieurs spectateurs
-(4 sessions WebRTC par caméra au maximum) peuvent regarder en même temps ;
-le serveur gère `busy`/`unavailable` si le micro est déjà pris. En cas de
+La caméra Netvue est traitée en **demi-duplex** : le son de la caméra est
+coupé pendant que l'on parle. Plusieurs spectateurs peuvent regarder en même
+temps ; le pont n'accepte qu'un locuteur à la fois. En cas de
 coupure, la carte se reconnecte (1 s, 2 s, 4 s, 3 tentatives) puis affiche un
 bouton « Réessayer ».
 
-Le pont reçoit le microphone WebRTC en Opus, le convertit en AAC-LC/ADTS et
-l'envoie sur la session Netvue supervisée ; FFmpeg est nécessaire. Le
-canal de données `netvue-ptt` (`start`/`stop`/`keepalive`) pilote la prise de
-parole. **Non validé sur matériel** : la restitution par le haut-parleur de la
-caméra n'a jamais été confirmée ; seuls des essais synthétiques et des tests
-de la carte avec faux navigateur existent.
+Le pont reçoit le microphone en Opus sur le backchannel RTSP, le convertit en
+AAC-LC/ADTS et l'envoie sur la session Netvue supervisée, jamais une seconde
+session caméra ; FFmpeg est nécessaire. Il ouvre la parole au premier paquet
+audio et la referme après 1 s de silence. **Non validé sur matériel** : la
+restitution par le haut-parleur de la caméra n'a jamais été confirmée ; seuls
+des essais synthétiques et des tests de la carte avec faux navigateur existent.
 
 La commande Go expérimentale `talk` lit un fichier AAC préencodé dans une
 session distincte et bornée ; elle ne fait pas partie du parcours HA et ne doit
@@ -246,76 +224,28 @@ pas être lancée en parallèle de la session supervisée.
 
 ### Signalisation WebRTC
 
-Le serveur Go et le fournisseur HA implémentent la signalisation et le trajet
-média ; le fournisseur est toujours actif. Les essais d'intégration média nécessitent FFmpeg et une validation acoustique
-est encore requise. L'API est :
+Le pont se comporte comme une caméra IP standard : il sert
+`rtsp://127.0.0.1:8554/<stream_name>` (le `stream_source` de l'entité) avec un
+backchannel RTSP ONVIF en Opus. Le micro du navigateur emprunte la même
+connexion WebRTC que la vidéo ; le go2rtc de HA le relaie nativement vers ce
+backchannel. L'intégration n'a donc aucune signalisation propre : plus de
+commandes `netvue_local/talk/*` ni de route `/api/v1/cameras/{host}/webrtc/…`
+sur le pont. Seule `GET /api/v1/webrtc/ice` reste utilisée, pour les serveurs
+TURN.
 
-| Méthode et chemin, sous `/api/v1` | Corps ou réponse JSON |
-|---|---|
-| `PUT /cameras/{host}/webrtc/{session_id}` | `{"offer":"<SDP>"}` ; `201` crée la session identifiée par HA, `200` confirme une répétition identique, `409` refuse un identifiant réutilisé avec une autre offre. |
-| `POST /cameras/{host}/webrtc/{session_id}/candidates` | `{"candidate":{"candidate":"...","sdpMid":"0","sdpMLineIndex":0,"usernameFragment":null}}` ; `204` accepte. Les champs optionnels gardent leurs valeurs ou `null`. |
-| `GET /cameras/{host}/webrtc/{session_id}/events?after=<n>` | Attente bornée à 30 s maximum, puis `200 {"events":[{"seq":1,"type":"answer","answer":"<SDP>"},{"seq":2,"type":"candidate","candidate":{...}}]}` ou liste vide. Une erreur est `{"seq":3,"type":"error","code":"...","message":"..."}`. |
-| `DELETE /cameras/{host}/webrtc/{session_id}` | `204` même si déjà fermée ; libère le pair et ses ressources. |
+Avec un relais [Cloudflare TURN configuré](../../deployment/go-portainer.md#4-facultatif--utiliser-le-micro-à-distance-avec-cloudflare-turn),
+l'entité ajoute ses identifiants temporaires à la configuration ICE et les
+rafraîchit tant qu'elle existe : HA les transmet au navigateur et à go2rtc,
+pour la vidéo comme pour le micro. Saisis dans les Paramètres globaux, la clé
+et le jeton API TURN sont gardés dans le stockage privé de HA (jamais exposés
+ni journalisés) et renvoyés au pont, qui ne les garde qu'en mémoire, au
+démarrage de HA et après chaque redémarrage du pont. Les versions antérieures
+ne gardaient pas le jeton dans HA : après la mise à jour, ressaisissez-le une
+fois dans les Paramètres globaux. Les tests sont synthétiques : ils ne
+prouvent ni l'acceptation du talkback par la caméra ni la restitution audio
+réelle.
 
-Les séquences commencent à 1, restent ordonnées et sont rejouables après le
-curseur fourni : `after=0` récupère les premiers événements. Réponse et
-candidates serveur sont donc possibles après l'offre. Le client sérialise
-l'ouverture et les candidates ; une fermeture demandée pendant l'ouverture
-attend son résultat puis supprime la session. Le pont limite taille SDP,
-nombre de sessions/événements et durée de vie, et applique un tombstone à la
-fermeture. Une expiration ou session inconnue renvoie `404`/`410`, un corps
-invalide `400`, une caméra non gérée `404`, et une indisponibilité `503`. Une
-erreur de négociation est un événement `error` terminal. Les SDP, adresses ICE
-et identifiants ne sont pas journalisés. L'API reste sur loopback, non
-authentifiée comme le reste du gestionnaire. Le contrat limite à 4 pairs
-WebRTC par caméra (`409` au-delà, remonté comme `netvue_webrtc_busy`) : vidéo et audio proviennent
-du RTSP/TCP ; le microphone Opus est converti en AAC-LC/ADTS et joint à la
-même session Netvue supervisée, jamais une seconde session caméra. Le retour
-AAC caméra → Opus WebRTC est également implémenté.
-
-Si l'offre WebRTC ne peut pas recevoir le profil et le niveau H.264 du flux
-RTSP, le pont peut réencoder la vidéo en H.264 Constrained Baseline 3.1
-(jusqu'à 720p, 15 images/s) avec FFmpeg. Ce traitement ne s'applique qu'au
-lecteur WebRTC et n'affecte ni la publication RTSP ni la caméra.
-
-Audit du code officiel [HA 2026.11.2](https://github.com/home-assistant/core/blob/2026.11.2/homeassistant/components/camera/webrtc.py) :
-`CameraWebRTCProvider` sélectionne les sources RTSP via `async_is_supported`,
-reçoit offre et candidates, envoie `WebRTCAnswer`, `WebRTCCandidate` ou
-`WebRTCError`, puis ferme la session par callback synchrone. HA conserve HLS
-avec un fournisseur ; une méthode WebRTC native remplaçant celle de `Camera`
-supprime ce repli. La sélection du premier fournisseur compatible n'assure
-pas une priorité stable entre fournisseurs. `two_way_audio` n'est pas exposé : le micro passe par la carte.
-L'intégration
-officielle [go2rtc](https://github.com/home-assistant/core/blob/2026.11.2/homeassistant/components/go2rtc/__init__.py)
-utilise un WebSocket de signalisation ; le seul RTSP ne fournit pas le retour
-audio Netvue. Le choix du fournisseur HA se fait uniquement par URL : une
-autre entité utilisant exactement la même URL pourrait le sélectionner, mais
-ce fournisseur refuse les offres d'une autre entité. L'API HA ne permet pas
-de sélectionner un fournisseur par entité ni de garantir sa priorité face à
-go2rtc. Sans découverte de capacité Go convenue, l'activation manuelle peut
-annoncer WebRTC même si le serveur est incompatible ; l'offre échouera alors,
-sans repli automatique garanti côté lecteur. HLS reste annoncé par HA.
-Sans TURN, le pair Go annonce uniquement l'IPv4 source configurée en UDP.
-Un accès HTTPS à Home Assistant via Cloudflare Tunnel ne relaie pas ce média.
-Si [Cloudflare TURN est configuré](../../deployment/go-portainer.md#4-facultatif--utiliser-le-micro-à-distance-avec-cloudflare-turn),
-Netvue utilise le mode WebRTC natif de HA pour fournir au navigateur des
-identifiants ICE temporaires pour ses caméras. Dans ce mode, HA ne propose
-plus HLS comme repli et ne sélectionne pas go2rtc pour ces entités.
-Le pont garde des candidats directs et ajoute les candidats du relais.
-Les conversions et la
-signalisation sont testées synthétiquement, mais ne prouvent ni l'acceptation
-du talkback par la caméra ni la restitution audio réelle. Si le `DELETE` côté
-HA est interrompu, le pont a déjà installé un tombstone et poursuit la fermeture
-en arrière-plan ; le client peut répéter la suppression.
-
-[MediaMTX](https://mediamtx.org/docs/read/webrtc) propose la lecture WHEP
-(H.264 et Opus/G.711, pas AAC WebRTC), mais la lecture n'établit pas à elle
-seule un trajet microphone vers la session Netvue. [go2rtc](https://github.com/AlexxIT/go2rtc/blob/master/internal/webrtc/README.md)
-documente un mode WebRTC bidirectionnel ; il faut néanmoins relier et
-transcoder l'audio entrant vers le protocole Netvue. La connectivité ICE
-nécessite des adresses et ports accessibles ([MediaMTX](https://mediamtx.org/docs/features/webrtc-specific-features)).
-Le pont ajoute Pion WebRTC/Opus et utilise FFmpeg pour les conversions AAC ↔
-Opus. Le paquet officiel
+Le paquet officiel
 [HA 2026.11.2](https://github.com/home-assistant/core/blob/2026.11.2/pyproject.toml)
 requiert Python **3.14.2 minimum**, et non 3.13.2.
 
@@ -341,7 +271,7 @@ ou réécrite automatiquement.
 
 - **Gestionnaire absent** : vérifier service `netvue-bridge` `1/1`, réseau
   partagé et écoute `127.0.0.1:8765`. HA réessaie l'entrée.
-- **Pas de flux** : vérifier MediaMTX `127.0.0.1:8554`, état de session et
+- **Pas de flux** : vérifier le flux RTSP du pont `127.0.0.1:8554`, état de session et
   journaux du pont ; pour un échec définitif, consulter `error`, corriger la
   cause puis reprendre explicitement.
 - Au déchargement, HA retire les plateformes avant de supprimer la session.

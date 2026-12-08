@@ -9,8 +9,7 @@ participant "API Manager Go\n/api/v1" as API
 participant "Manager\nmanager/manager.go" as Manager
 participant "Session caméra\nsuperviseur Go" as Session
 participant "Coordinator\ncoordinator.py" as Coordinator
-participant "MediaMTX" as MTX
-participant "Service IA optionnel\nPython / ONNX Runtime" as AI
+participant "Serveur RTSP\ndu pont" as MTX
 
 == Découverte et création ==
 Utilisateur -> Flow : choisir découverte ou saisie manuelle
@@ -21,9 +20,8 @@ Manager --> API : adresses trouvées ou erreur
 API --> HAAPI : DiscoveryResult\n(hôte, port, métadonnées)
 HAAPI -> HAAPI : valider les résultats,\nextraire les hôtes uniques
 HAAPI --> Flow : choix des caméras
-Utilisateur -> Flow : choisir un hôte ou saisir une IPv4,\nnom et options IA
+Utilisateur -> Flow : choisir un hôte ou saisir une IPv4\net un nom
 Flow -> Flow : normaliser hôte,\nvalider nom et détecter doublon
-Flow -> Flow : valider les zones IA\net les options configurées
 Flow --> Utilisateur : erreur de formulaire ou entrée créée
 
 == Chargement et réconciliation ==
@@ -53,11 +51,6 @@ loop intervalle du coordinator
   Coordinator -> HAAPI : réconcilier l'entrée
   Coordinator -> MTX : sonder l'URL RTSP
   MTX --> Coordinator : disponible / indisponible
-  Coordinator -> HAAPI : lire l'état d'enregistrement
-  HAAPI -> API : GET /api/v1/cameras/{host}/recording
-  API --> HAAPI : état ou erreur
-  Coordinator -> AI : appliquer configuration,\nlire état et événements
-  AI --> Coordinator : détection / événements\nou service indisponible
   Coordinator -> Coordinator : garder séparés état Manager\net disponibilité RTSP
   Coordinator --> Utilisateur : mettre à jour capteurs et entités
 end
@@ -84,6 +77,7 @@ note over HAAPI,Manager
 Home Assistant conserve la configuration ; le registre Go est volatil.
 Une entrée absente est ajoutée au chargement, mais une entrée déjà présente
 arrêtée ou en échec n'est pas implicitement relancée. L'état de session ne
-garantit pas que MediaMTX reçoit encore un flux.
+garantit pas que le flux RTSP est encore servi. La détection
+(Frigate) a sa propre intégration Home Assistant.
 end note
 @enduml

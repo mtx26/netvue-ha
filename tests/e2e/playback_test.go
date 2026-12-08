@@ -2,14 +2,16 @@ package e2e
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/mtx26/netvue-ha/internal/netvue"
 	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
 
-// HA control plane -> Go bridge -> simulated camera -> MediaMTX -> reader.
-func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
+// HA control plane -> Go bridge -> simulated camera -> bridge RTSP server -> reader.
+func TestE2EBridgePlayback(t *testing.T) {
 	stack := StartStack(t)
 	tone, err := netvuetest.ToneADTS(stack.FFmpeg, 8000, 440, 2*time.Second)
 	if err != nil {
@@ -22,7 +24,7 @@ func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
 	url := stack.AddCamera(t, camera.Host(), "playback")
 	ctx := ctxFor(t, 90*time.Second)
 	if err := camera.Wait(ctx, "authenticated LIVE stream", func(s netvuetest.Snapshot) bool {
-		return s.Logins >= 1 && s.LiveRequests >= 1 && s.Streaming == 1 && s.VideoFrames >= 5 && s.AudioFrames >= 3
+		return s.Logins >= 1 && s.LiveRequests >= 1 && s.Streaming == 2 && s.VideoFrames >= 5 && s.AudioFrames >= 3
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +35,12 @@ func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
 	decode := func(label string) {
 		t.Helper()
 		pixel, err := netvuetest.DecodeVideoPixel(ctx, stack.FFmpeg, url, 160, 96)
+		// The camera-wide counters above do not prove this path is published yet:
+		// two sessions, and a publication restart resumes at the next IDR.
+		for err != nil && ctx.Err() == nil {
+			time.Sleep(200 * time.Millisecond)
+			pixel, err = netvuetest.DecodeVideoPixel(ctx, stack.FFmpeg, url, 160, 96)
+		}
 		if err != nil || !netvuetest.IsRed(pixel) {
 			t.Fatalf("%s: red video not decodable: %v %v", label, pixel, err)
 		}
@@ -41,6 +49,20 @@ func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
 		}
 	}
 	decode("initial")
+	// The SD sub-stream is a second, video-only camera session next to the main one.
+	subURL := url + "_sd"
+	pixel, err := netvuetest.DecodeVideoPixel(ctx, stack.FFmpeg, subURL, 160, 96)
+	for err != nil && ctx.Err() == nil {
+		time.Sleep(200 * time.Millisecond)
+		pixel, err = netvuetest.DecodeVideoPixel(ctx, stack.FFmpeg, subURL, 160, 96)
+	}
+	if err != nil || !netvuetest.IsRed(pixel) {
+		t.Fatalf("sub-stream: red video not decodable: %v %v", pixel, err)
+	}
+	if s := camera.State(); !slices.Contains(s.Qualities, netvue.QualityHD) || !slices.Contains(s.Qualities, netvue.QualitySD) ||
+		!slices.Equal(s.Directions, []int{1}) {
+		t.Fatalf("LIVE qualities %v and audio directions %v, want HD with audio and SD without", s.Qualities, s.Directions)
+	}
 
 	offset, err := AVOffset(ctx, url)
 	if err != nil {
@@ -54,7 +76,7 @@ func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
 	before := camera.State()
 	camera.Drop()
 	if err := camera.Wait(ctx, "reconnection", func(s netvuetest.Snapshot) bool {
-		return s.LiveRequests > before.LiveRequests && s.Streaming == 1 && s.VideoFrames > before.VideoFrames+5
+		return s.LiveRequests > before.LiveRequests && s.Streaming == 2 && s.VideoFrames > before.VideoFrames+5
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +85,7 @@ func TestE2EBridgeMediaMTXPlayback(t *testing.T) {
 	// Resolution change on the camera: the bridge republishes the new size.
 	camera.SetVideo(netvuetest.SolidH264(320, 192, 0, 0, 255, 10))
 	deadline := ctxFor(t, 45*time.Second)
-	pixel, err := netvuetest.DecodeVideoPixel(deadline, stack.FFmpeg, url, 320, 192)
+	pixel, err = netvuetest.DecodeVideoPixel(deadline, stack.FFmpeg, url, 320, 192)
 	if err != nil || !netvuetest.IsBlue(pixel) {
 		t.Fatalf("blue 320x192 not decodable after resolution change: %v %v", pixel, err)
 	}
@@ -105,7 +127,7 @@ func TestE2EMultiCameraIsolation(t *testing.T) {
 	urlA, urlB := stack.AddCamera(t, hostA, "cam-a"), stack.AddCamera(t, hostB, "cam-b")
 
 	ctx := ctxFor(t, 120*time.Second)
-	streaming := func(s netvuetest.Snapshot) bool { return s.Streaming == 1 && s.VideoFrames >= 5 }
+	streaming := func(s netvuetest.Snapshot) bool { return s.Streaming == 2 && s.VideoFrames >= 5 }
 	for _, c := range []*netvuetest.Camera{a, b} {
 		if err := c.Wait(ctx, "initial stream", streaming); err != nil {
 			t.Fatal(err)
@@ -126,7 +148,7 @@ func TestE2EMultiCameraIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if s := a.State(); s.LiveRequests != beforeA.LiveRequests || s.Logins != beforeA.Logins || s.Streaming != 1 {
+	if s := a.State(); s.LiveRequests != beforeA.LiveRequests || s.Logins != beforeA.Logins || s.Streaming != 2 {
 		t.Fatalf("camera A was disturbed by camera B's failure: before %+v after %+v", beforeA, s)
 	}
 	if p, err := netvuetest.DecodeVideoPixel(ctx, stack.FFmpeg, urlA, 160, 96); err != nil || !netvuetest.IsRed(p) {

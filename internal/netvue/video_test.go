@@ -2,12 +2,8 @@ package netvue
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"fmt"
-	"net"
 	"testing"
-	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
@@ -192,10 +188,7 @@ func TestPrependParametersOrdersIDRWithOnlyOneParameterSet(t *testing.T) {
 }
 
 func TestPublisherRejectsMalformedAnnexB(t *testing.T) {
-	publisher, err := newVideoPublisher(context.Background(), "rtsp://127.0.0.1:8554/netvue")
-	if err != nil {
-		t.Fatal(err)
-	}
+	publisher := newVideoPublisher(RTSPOutput{})
 	defer publisher.Close()
 	for _, test := range []struct {
 		accessUnit []byte
@@ -237,12 +230,7 @@ func TestPublisherRequiresPartitionAForPartitionBC(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			publisher, err := newVideoPublisher(
-				context.Background(), "rtsp://127.0.0.1:8554/netvue",
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
+			publisher := newVideoPublisher(RTSPOutput{})
 			defer publisher.Close()
 
 			var accessUnit []byte
@@ -316,100 +304,5 @@ func TestValidateH264SPSBounds(t *testing.T) {
 				t.Fatalf("validateH264SPS() error = %v, want nil", err)
 			}
 		})
-	}
-}
-
-func TestCheckRTSPListenerSupportsExpandedIPv6Loopback(t *testing.T) {
-	listener, err := net.Listen("tcp6", "[::1]:0")
-	if err != nil {
-		t.Skipf("IPv6 loopback is unavailable: %v", err)
-	}
-	defer listener.Close()
-	port := listener.Addr().(*net.TCPAddr).Port
-	value := fmt.Sprintf("rtsp://[0:0:0:0:0:0:0:1]:%d/netvue", port)
-	if err := checkRTSPListener(context.Background(), value); err != nil {
-		t.Fatalf("expanded IPv6 loopback was not reachable: %v", err)
-	}
-}
-
-func TestPublisherStartStopsWhenContextIsCancelled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	publisher, accepted := newUnresponsiveRTSPPublisher(t, ctx, time.Time{})
-	started := make(chan error, 1)
-	go func() {
-		started <- publisher.start()
-	}()
-
-	waitForRTSPClient(t, accepted)
-	cancel()
-	select {
-	case err := <-started:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context cancellation, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("RTSP startup did not stop after context cancellation")
-	}
-}
-
-func TestPublisherStartHonorsVideoStartupDeadline(t *testing.T) {
-	deadline := time.Now().Add(100 * time.Millisecond)
-	publisher, accepted := newUnresponsiveRTSPPublisher(t, context.Background(), deadline)
-	started := make(chan error, 1)
-	go func() {
-		started <- publisher.start()
-	}()
-
-	waitForRTSPClient(t, accepted)
-	select {
-	case err := <-started:
-		if !errors.Is(err, ErrVideoStartup) {
-			t.Fatalf("expected RTSP startup deadline error, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("RTSP setup exceeded the video startup deadline")
-	}
-}
-
-func newUnresponsiveRTSPPublisher(
-	t *testing.T, ctx context.Context, deadline time.Time,
-) (*videoPublisher, <-chan net.Conn) {
-	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-
-	publisher, err := newVideoPublisher(ctx, fmt.Sprintf(
-		"rtsp://127.0.0.1:%d/netvue", listener.Addr().(*net.TCPAddr).Port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(publisher.Close)
-	publisher.sps = []byte{0x67, 0x42, 0x00, 0x1e}
-	publisher.pps = []byte{0x68, 0x00}
-	if !deadline.IsZero() {
-		publisher.SetStartupDeadline(deadline)
-	}
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			accepted <- conn
-		}
-	}()
-	return publisher, accepted
-}
-
-func waitForRTSPClient(t *testing.T, accepted <-chan net.Conn) {
-	t.Helper()
-	select {
-	case conn := <-accepted:
-		t.Cleanup(func() { _ = conn.Close() })
-	case <-time.After(time.Second):
-		t.Fatal("RTSP client did not connect")
 	}
 }

@@ -5,9 +5,9 @@ Home Assistant (configuration et entités)
     | HTTP sur loopback
     v
 gestionnaire Go -- session + superviseur par caméra --> LAN Netvue
-    | H.264 / RTSP TCP
+    | serveur RTSP 127.0.0.1:8554 (H.264, son, backchannel micro)
     v
-MediaMTX sur loopback --> Home Assistant Stream
+go2rtc de HA (direct, micro), Frigate (détection, enregistrement, relecture)
 ```
 
 - `cmd/netvue-bridge/` fournit `test`, `run` et `serve`.
@@ -17,7 +17,7 @@ MediaMTX sur loopback --> Home Assistant Stream
   vidéo, publication et supervision ; il ne dépend pas de HA.
 - `custom_components/netvue_local/` gère les entrées et entités HA ; seul Go
   parle le protocole caméra.
-- `deployment/go-stack.yaml` lance Go et MediaMTX sur le réseau host du nœud.
+- `deployment/go-stack.yaml` lance le pont et Frigate sur le réseau host du nœud.
 
 ## Cycle d'une caméra
 
@@ -30,92 +30,55 @@ les erreurs considérées fatales sont précisés dans le [guide du pont](./brid
 
 ## Parcours média
 
-Le client Netvue valide les trames et publie le H.264 et l'audio pris en charge
-en RTP/RTSP vers MediaMTX. HA lit normalement le flux RTSP. La publication
+Le client Netvue valide les trames et sert le H.264 et l'audio pris en charge
+sur le serveur RTSP du pont (`127.0.0.1:8554`), comme une caméra IP standard :
+`/<flux>` (1080p, son, backchannel ONVIF Opus pour le micro) et `/<flux>_sd`
+(360p, vidéo seule). Le go2rtc de HA et Frigate le
+lisent ; personne ne peut y publier. La publication
 vidéo attend notamment les paramètres SPS/PPS et une image IDR ; les détails
 et limites des horloges sont documentés dans la
 [spécification LAN](./netvue-lan-client-spec.md).
 
 Le lecteur interactif est unique : la carte Lovelace `netvue-camera-card`
-(`custom_components/netvue_local/frontend/`) possède un seul `RTCPeerConnection`
-et passe par la signalisation WebRTC de HA, relayée au gestionnaire. Il n'y a
-ni option d'activation ni lecteur alternatif ; RTSP/MediaMTX reste disponible
-pour les intégrations externes. Jusqu'à 4 pairs par caméra (un par spectateur)
-lisent chacun le RTSP, négocient SDP/ICE et envoient la vidéo. Si le navigateur
-n'accepte pas le profil natif, le H.264 est adapté par **un seul** FFmpeg
-(baseline 3.1, 720p, 15 i/s) par caméra, partagé par tous ses spectateurs via
-une piste Pion commune et arrêté avec le dernier d'entre eux : le coût CPU suit
-le nombre de caméras, pas de spectateurs. L'audio caméra AAC devient de l'Opus
-via FFmpeg (un encodeur léger par pair).
+(`custom_components/netvue_local/frontend/`). Elle ouvre une seule connexion
+WebRTC par les commandes `camera/webrtc/*` de l'entité, servies par le **go2rtc
+intégré à Home Assistant** depuis le RTSP du pont : vidéo `recvonly`, audio
+`sendrecv` (son de la caméra reçu, micro envoyé). L'intégration n'enregistre
+aucun fournisseur WebRTC ; elle ajoute seulement les serveurs TURN du pont à
+la configuration ICE ([phase 73](../findings/phase73-nouvelle-architecture.md)).
 
-Push-to-talk (modèle half-duplex applicatif) : l'offre contient un transceiver
-audio `sendrecv` sans piste et un canal de données `netvue-ptt`. Au `start`, la carte fait `replaceTrack(micro)` ; au `stop`,
-`replaceTrack(null)` : aucune renégociation, la vidéo n'est jamais touchée.
-Côté Go, un `talkController` (acteur, un par pair) possède l'état
-`listening → opening → speaking → listening`. Messages client→serveur :
-`start|stop|keepalive` avec un `id` strictement croissant (les ids obsolètes
-sont ignorés) ; serveur→client : `state` et `error` (`busy`, `unavailable`,
-`failed`, `timeout`, `unsupported`). Le serveur relâche seul après 2 s sans
-message, après 60 s d'appui, ou à la fermeture du canal/pair. L'ouverture du
-talkback n'est jamais annulée en cours d'écriture (cela couperait la connexion
-caméra) : elle est fermée juste après si le bouton a été relâché. Pendant
-`opening/speaking`, l'audio caméra du locuteur est coupé par `audioGate`
-(numéros de séquence RTP contigus, horodatages inchangés) ; les autres
-spectateurs ne sont pas coupés. Un seul locuteur par caméra (`ErrTalkBusy`).
-Opus vers AAC puis talkback sur la session caméra active ; la restitution sur
-le haut-parleur n'est pas établie sur matériel réel.
+Push-to-talk : appui = `replaceTrack(micro)`, relâchement = `replaceTrack(null)`,
+sans renégociation ; la carte coupe localement le son de la caméra pendant
+l'appui (une autre carte de la même caméra ouverte ailleurs continue de le
+jouer). go2rtc relaie le micro Opus au backchannel RTSP du pont. Le pont ouvre
+la parole au premier paquet (`LiveTalkback`, direction `Q5 P=[3]`), convertit
+l'Opus en AAC-LC/ADTS avec FFmpeg, la referme après 1 s sans paquet
+(`P=[1]`) ; un seul locuteur à la fois, 60 s de parole continue au plus. Aucune
+erreur de parole ne coupe la vidéo. La restitution sur le haut-parleur n'est
+pas établie sur matériel réel.
 
-Une erreur audio (décodeur, encodeur FFmpeg, trame endommagée) ne ferme jamais
-le pair : l'audio caméra redémarre au plus 3 fois (stabilité 30 s) puis reste
-désactivé, la vidéo continue.
+L'ancien WebRTC du pont (Pion : vidéo, transcodage, canal de push-to-talk) est
+conservé dans [`archive/webrtc-video/`](../archive/webrtc-video/) et
+[`archive/webrtc-talk/`](../archive/webrtc-talk/).
 
-Le pair WebRTC détient sa connexion RTSP, son pair Pion et son multiplexeur
-ICE. La fermeture les libère et les workers média sont attendus par le
-gestionnaire. L'allocation ICE est distincte de la négociation SDP et des
-workers ; les candidats sont limités à l'IPv4 source configurée. Les callbacks
-RTSP audio et vidéo sont configurés séparément avant la lecture, en conservant
-le même cycle de vie que le pair.
+## Détection et enregistrement : Frigate
 
-## Enregistrement local
-
-MediaMTX réalise l'enregistrement fMP4 directement depuis le flux RTSP publié
-par Go, sans seconde connexion à la caméra ni transcodage. Les chemins sont
-séparés par nom de chemin sous `/recordings`; les segments durent dix minutes
-et sont découpés en parties fMP4 d'une seconde. Les modes manuel et continu
-sont contrôlés par l'API Go, puis persistés dans
-`NETVUE_RECORDINGS_DIR/.netvue-recordings.json`.
-
-Le service Playback MediaMTX reste limité à `127.0.0.1:9996`. Le pont expose
-la liste, le téléchargement et la suppression via son API loopback. Home
-Assistant expose les archives dans son navigateur multimédia et signe les URL
-de lecture ; ses vues restent authentifiées. Le proxy transmet la vidéo en flux,
-sans prise en charge spécifique des requêtes HTTP Range.
-
-## Détection locale
-
-Le service optionnel `netvue-ai` lit les chemins RTSP déjà publiés par
-MediaMTX. Il ne parle pas directement aux caméras et ne duplique aucun
-enregistrement. Une seule instance CPU YOLOv8n ONNX est chargée ; chaque caméra
-possède un lecteur vidéo, un suivi IoU borné et une file d'événements limitée.
-L'inférence démarre à 3 images/s par caméra, avec une limite globale de
-ressources Docker configurable.
-
-Le lecteur IA utilise PyAV/FFmpeg en RTSP TCP, avec des délais d'ouverture et
-de lecture de 5 s. La conversion BGR respecte les dimensions de chaque image ;
-le suivi est réinitialisé lors d'un changement de résolution.
-
-Le détecteur COCO couvre les personnes, chats, chiens, oiseaux et véhicules
-courants. Il ne déclare pas les colis tant qu'une classe ou un modèle fiable
-n'est pas validé. Les zones sont définies en coordonnées normalisées. Les
-événements locaux sont exposés sur `127.0.0.1:8766`; l'intégration HA les
-sonde toutes les 30 s et émet `netvue_local_event` pour les nouvelles
-confirmations.
+La détection d'objets, l'enregistrement et la relecture sont confiés à
+[Frigate](https://docs.frigate.video/), lancé par la stack sur le même nœud
+([déploiement](../deployment/go-portainer.md)). Il lit le sous-flux 360p du
+pont pour la détection et le flux 1080p pour l'enregistrement, sans session
+caméra supplémentaire. Zones, objets suivis, relecture, exports, notifications
+et automatisations se règlent dans Frigate et son intégration Home Assistant
+(MQTT). L'ancienne détection maison est conservée dans
+[`archive/ai/`](../archive/ai/), l'ancien enregistrement (MediaMTX, vidéos
+protégées, replay de la carte, navigateur multimédia) dans
+[`archive/nvr/`](../archive/nvr/).
 
 ## Intégration Home Assistant
 
 L'entrée HA crée un coordinateur qui réconcilie la caméra auprès de l'API Go
 et vérifie séparément la disponibilité RTSP. Les entités exposent ces états ;
-la signalisation WebRTC optionnelle passe par l'API sans traiter le protocole
+la signalisation du micro passe par l'API sans traiter le protocole
 Netvue en Python. Le déchargement retire les plateformes puis arrête la session
 du pont, avec restauration des plateformes si le déchargement échoue.
 
@@ -129,7 +92,7 @@ catégorie d'erreur non sensible. HA fournit un capteur de session, un bouton
 de reprise explicite et un capteur RTSP indépendant : une session supervisée
 ne garantit pas un flux, et les causes transitoires ne sont pas exposées.
 
-L'API `127.0.0.1:8765` et MediaMTX `127.0.0.1:8554` n'ont pas
+L'API `127.0.0.1:8765` et le serveur RTSP du pont `127.0.0.1:8554` n'ont pas
 d'authentification distincte ; tout processus du même espace réseau peut y
 accéder. Le protocole Netvue observé n'est pas chiffré. Détails et limites :
 [pont](./bridge.md), [protocole](./netvue-protocol.md),

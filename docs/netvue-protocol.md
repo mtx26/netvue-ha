@@ -340,6 +340,35 @@ Détail : [phase 71](../findings/phase71-exploration-possibilites.md).
   ni ONVIF/WS-Discovery, ni HTTP, ni SSDP, ni mDNS (scan TCP complet et sondes
   UDP ciblées).
 
+## Re-sélection après congestion — phase 72 (choix Go et essais réels)
+
+Choix Go : lorsque trois unités d'accès IDR se suivent sans image P sur au
+moins 2 s, le pont renvoie le même `Q3` (mêmes canaux, sans `Q5` ensuite). Après
+deux re-sélections sans image P, la session se termine et la reconnexion
+habituelle prend le relais. Détail : [phase 72](../findings/phase72-fluidite-congestion.md).
+
+Confirmé sur les caméras 1 et 2 (sessions de test, niveau AUTO, congestion par
+suspension du client pendant 15 s) :
+
+- un `Q3` envoyé une fois les images-clés seules installées rétablit 12–13 i/s
+  en moins d'une seconde ; la session repart en 360p et AUTO remonte en 1080p
+  10–11 s plus tard, avec un nouvel `A=3` et un nouveau SPS à chaque fois ;
+- un `Q3` envoyé à l'instant où la congestion cesse reste sans effet ;
+- après la congestion, la caméra a parfois cessé toute vidéo pendant ~9 s avant
+  de passer en images-clés seules (caméra 2, deux essais) ; dans d'autres essais
+  elle y est passée en 1 s (caméras 1 et 2). La cause de cette différence n'est
+  pas établie ;
+- l'audio reçu et un talkback en cours (`Q5 P=[3]`, médias client) continuent
+  pendant et après la re-sélection, sans nouveau `Q5` ; l'émission par le
+  haut-parleur n'a pas été écoutée ;
+- lors d'un changement de résolution AUTO, jusqu'à trois IDR arrivent dans la
+  même seconde, suivies d'images P ;
+- deux sessions simultanées de la même caméra en niveaux fixes `[1,1]` et
+  `[1,3]`, en plus de la production, donnent 1920×1080 et 640×360 dès la
+  première seconde, que la seconde demande l'audio ou non. Après la même congestion, chacune passe en images-clés
+  seules et revient à 12–13 i/s après son `Q3`, sans changer de résolution
+  (caméra 2, [phase 73](../findings/phase73-nouvelle-architecture.md)).
+
 ## Non vérifié
 
 Le caractère universel de TCP/5555 (la caméra 2 a historiquement annoncé cet

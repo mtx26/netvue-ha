@@ -60,8 +60,6 @@ func (s *testTalkSink) Close(context.Context) error {
 	}
 	return nil
 }
-func (*testTalkSink) Done() <-chan struct{} { return nil }
-func (*testTalkSink) Err() error            { return nil }
 
 func TestOpusAACStreamingFFmpeg(t *testing.T) {
 	ffmpeg := os.Getenv("NETVUE_TEST_FFMPEG")

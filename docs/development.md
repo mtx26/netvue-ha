@@ -8,21 +8,17 @@ go test ./...
 ```
 
 Toute la stratégie de tests (Go, Home Assistant, simulateur, E2E, endurance, CI)
-est décrite dans [testing.md](./testing.md). Le test vidéo MediaMTX/FFmpeg est
+est décrite dans [testing.md](./testing.md). Le test vidéo RTSP/FFmpeg est
 aussi présenté dans le [guide du pont](./bridge.md).
 
 Les tests utilisent un réseau isolé, des données fictives et des ports libres ;
 ils ne prouvent ni la compatibilité matérielle ni la stabilité prolongée.
 Expurger les journaux avant partage.
 
-MediaMTX : utiliser `deployment/mediamtx.yml` (seul RTSP/TCP sur loopback) plutôt
-que les paramètres par défaut.
-
 ## Docker
 
 Le [guide Portainer](../deployment/go-portainer.md) explique l'image et le
 rendu local de stack, sans déploiement. Le workflow valide les pull requests
-et publie uniquement depuis `main`. `test_portainer_config.py` compare les
-variables MediaMTX à la référence et protège les principaux réglages de
-sécurité de la stack. `.dockerignore` limite le contexte aux sources Go
+et publie uniquement depuis `main`. `test_portainer_config.py` protège les
+principaux réglages de sécurité de la stack (pont et Frigate). `.dockerignore` limite le contexte aux sources Go
 requises.

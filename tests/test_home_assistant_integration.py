@@ -14,8 +14,8 @@ from PIL import Image, ImageDraw
 
 from custom_components.netvue_local import async_setup_entry, async_unload_entry
 from custom_components.netvue_local.bridge_api import (
-    BridgeError, CameraHealth, ManagedCamera, RecordingStatus, SessionStatus,
-    async_discover_cameras, async_set_detection_config, async_set_detection_enabled, async_stop_camera,
+    BridgeError, CameraHealth, ManagedCamera, SessionStatus,
+    async_discover_cameras, async_stop_camera,
 )
 from custom_components.netvue_local.binary_sensor import NetvueCameraUnavailableSensor
 from custom_components.netvue_local.button import NetvueRestartButton
@@ -195,41 +195,6 @@ class RTSPTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
-    async def test_detection_updates_preserve_payloads_and_errors(self):
-        hass = SimpleNamespace()
-        response = unittest.mock.MagicMock()
-        response.status = 200
-        response.json = unittest.mock.AsyncMock(return_value={
-            "enabled": True, "state": "detecting", "detections": [],
-        })
-        session = unittest.mock.MagicMock()
-        session.put.return_value.__aenter__ = unittest.mock.AsyncMock(return_value=response)
-        config = {
-            "enabled": True, "confidence": 0.6, "fps": 3,
-            "confirmation_frames": 4, "zones": {"garden": [0, 0, 1, 1]},
-        }
-        with patch("custom_components.netvue_local.bridge_api.async_get_clientsession",
-                   return_value=session):
-            for path, operation, data in (
-                ("enabled", async_set_detection_enabled, {"enabled": True}),
-                ("config", async_set_detection_config, config),
-            ):
-                with self.subTest(path=path):
-                    response.status = 200
-                    self.assertTrue((await operation(hass, "camera", **data)).enabled)
-                    session.put.assert_called_with(
-                        f"http://127.0.0.1:8766/api/v1/cameras/camera/{path}", json=data,
-                    )
-                    for status, message in ((404, "no matching camera"), (503, "HTTP 503")):
-                        response.status = status
-                        with self.assertRaisesRegex(BridgeError, message):
-                            await operation(hass, "camera", **data)
-                    response.status = 200
-                    response.json.side_effect = ValueError("invalid JSON")
-                    with self.assertRaisesRegex(BridgeError, "invalid detection JSON"):
-                        await operation(hass, "camera", **data)
-                    response.json.side_effect = None
-
     async def test_discovery_api_contract_and_validation(self):
         hass = SimpleNamespace()
         response = unittest.mock.MagicMock()
@@ -501,18 +466,16 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(unavailable.is_on)
         self.assertEqual(diagnostic.native_value, "stream_unavailable")
 
-        health = CameraHealth("reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error")
+        health = CameraHealth("reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error", 0.8)
         coordinator.data = CameraData(SessionStatus("supervising", None, health=health), False)
         self.assertEqual(diagnostic.native_value, "reconnecting")
         self.assertEqual(diagnostic.extra_state_attributes["reconnection_count"], 2)
         self.assertEqual(diagnostic.extra_state_attributes["downtime_seconds"], 12.5)
+        self.assertEqual(diagnostic.extra_state_attributes["frame_rate"], 0.8)
 
         cases = [
             (CameraData(None, False, "Cannot reach the local bridge manager"),
              "bridge_unavailable"),
-            (CameraData(SessionStatus("supervising", None), True,
-                        ai_error="Cannot reach the local AI service"),
-             "ai_unavailable"),
             (CameraData(SessionStatus("failed", "Camera authentication rejected [authentication]"),
                         False), "authentication_failed"),
             (CameraData(SessionStatus("failed", "Connection error [camera connection]"),
@@ -533,10 +496,6 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
                 coordinator.data = data
                 self.assertEqual(_diagnostic_state(data), expected)
                 self.assertEqual(diagnostic.native_value, expected)
-        coordinator.data = cases[1][0]
-        self.assertEqual(diagnostic.extra_state_attributes["details"],
-                         "Cannot reach the local AI service")
-
         coordinator.data = CameraData(
             SessionStatus("failed", "Camera authentication rejected [authentication]"), False
         )
@@ -572,7 +531,7 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         stop.assert_awaited_once_with(hass, "192.168.10.2")
         entries.async_forward_entry_setups.assert_awaited_once_with(
             entry, [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR,
-                    Platform.BUTTON, Platform.SWITCH]
+                    Platform.BUTTON]
         )
 
     async def test_cancelled_unload_waits_and_restores_only_successful_platforms(self):
@@ -933,7 +892,7 @@ class ManagerContractTests(unittest.IsolatedAsyncioTestCase):
             await task
         entries.async_forward_entry_setups.assert_awaited_once_with(
             entry, [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR,
-                    Platform.BUTTON, Platform.SWITCH])
+                    Platform.BUTTON])
         self.current = None  # The failed DELETE may have removed the session.
         with self.assertRaisesRegex(BridgeError, "deletion outcome is uncertain"):
             await self.camera.async_reconcile()
@@ -1097,55 +1056,14 @@ class ManagerContractTests(unittest.IsolatedAsyncioTestCase):
         entry = SimpleNamespace(data={"stream_name": self.record["stream_name"]}, options={})
         coordinator = SimpleNamespace(camera=self.camera, url=url, _entry=entry, hass=self.hass)
         with patch("custom_components.netvue_local.coordinator.async_probe_stream",
-                   new=unittest.mock.AsyncMock(return_value=True)) as probe, \
-                patch("custom_components.netvue_local.coordinator.async_get_detection_status",
-                      new=unittest.mock.AsyncMock(
-                          side_effect=BridgeError("AI unavailable"))):
+                   new=unittest.mock.AsyncMock(return_value=True)) as probe:
             result = await NetvueCoordinator._async_update_data(coordinator)
-            self.assertEqual(
-                result,
-                CameraData(
-                    SessionStatus("supervising", None),
-                    True,
-                    recording=RecordingStatus(False, False, False),
-                    ai_error="AI unavailable",
-                ),
-            )
+            self.assertEqual(result, CameraData(SessionStatus("supervising", None), True))
             self.current = None
             self.assertEqual(await NetvueCoordinator._async_update_data(coordinator), result)
         self.assertEqual([method for method, _ in self.requests],
                          ["GET", "POST", "GET", "POST"])
         self.assertEqual(probe.await_count, 2)
-
-    async def test_coordinator_applies_ai_options_to_legacy_entry(self):
-        entry = SimpleNamespace(
-            data={"stream_name": self.record["stream_name"]},
-            options={
-                "ai_enabled": False,
-                "ai_confidence": 0.6,
-                "ai_fps": 2,
-                "ai_confirmation_frames": 4,
-                "ai_zones": {"garden": [0.1, 0.2, 0.8, 0.9]},
-            },
-        )
-        coordinator = SimpleNamespace(
-            camera=self.camera, url=self.record["rtsp_url"], _entry=entry, hass=self.hass
-        )
-        with (
-            patch("custom_components.netvue_local.coordinator.async_probe_stream",
-                  new=unittest.mock.AsyncMock(return_value=True)),
-            patch("custom_components.netvue_local.coordinator.async_set_detection_config",
-                  new=unittest.mock.AsyncMock()) as configure,
-            patch("custom_components.netvue_local.coordinator.async_get_detection_status",
-                  new=unittest.mock.AsyncMock(side_effect=BridgeError("AI unavailable"))),
-        ):
-            result = await NetvueCoordinator._async_update_data(coordinator)
-        configure.assert_awaited_once_with(
-            self.hass, self.record["stream_name"], enabled=False, confidence=0.6,
-            fps=2, confirmation_frames=4,
-            zones={"garden": {"name": "garden", "points": [[0.1, 0.2], [0.8, 0.2], [0.8, 0.9], [0.1, 0.9]]}},
-        )
-        self.assertEqual(result.ai_error, "AI unavailable")
 
     async def test_coordinator_probes_sdp_even_if_manager_fails(self):
         entry = SimpleNamespace(data={"stream_url": self.record["rtsp_url"],
@@ -1156,13 +1074,9 @@ class ManagerContractTests(unittest.IsolatedAsyncioTestCase):
         self.status["GET"] = 503
         with self.assertLogs("custom_components.netvue_local.coordinator", level="WARNING"), \
                 patch("custom_components.netvue_local.coordinator.async_probe_stream",
-                      new=unittest.mock.AsyncMock(return_value=True)) as probe, \
-                patch("custom_components.netvue_local.coordinator.async_get_detection_status",
-                      new=unittest.mock.AsyncMock(
-                          side_effect=BridgeError("AI unavailable"))):
+                      new=unittest.mock.AsyncMock(return_value=True)) as probe:
             self.assertEqual(await NetvueCoordinator._async_update_data(coordinator),
-                             CameraData(None, True, "Bridge returned HTTP 503",
-                                        ai_error="AI unavailable"))
+                             CameraData(None, True, "Bridge returned HTTP 503"))
         probe.assert_awaited_once_with(entry.data["stream_url"])
 
 if __name__ == "__main__":

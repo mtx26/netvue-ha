@@ -7,12 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -30,22 +28,8 @@ import (
 )
 
 func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
-	handler := &publisherTestRTSPHandler{
-		recorded: make(chan struct{}, 1),
-		closed:   make(chan struct{}, 1),
-		packets:  make(chan observedRTP, 32),
-	}
-	server := &gortsplib.Server{Handler: handler, RTSPAddress: "127.0.0.1:0"}
-	handler.server = server
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	port := server.NetListener().Addr().(*net.TCPAddr).Port
-	publisher, err := newVideoPublisher(context.Background(), fmt.Sprintf("rtsp://127.0.0.1:%d/test", port))
-	if err != nil {
-		t.Fatal(err)
-	}
+	server, address := startTestRTSPServer(t)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/test"})
 	defer publisher.Close()
 
 	au := &mpeg4audio.ADTSPacket{
@@ -66,22 +50,20 @@ func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
 	if err := publisher.PushAudio(audioFrame{timestamp: 1000, payload: multi}, parameters); err != nil {
 		t.Fatal(err)
 	}
-	idr := []byte{
-		0, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0xf4, 0x21, 0x32,
-		0, 0, 0, 1, 0x68, 0xc0,
-		0, 0, 0, 1, 0x65, 0x80,
-	}
-	if err := publisher.Push(idr, 1000); err != nil {
+	if err := publisher.Push(testIDR, 1000); err != nil {
 		t.Fatal(err)
 	}
-	waitForPublisherRecord(t, handler.recorded, 1)
+	packets := readTestRTSPPackets(t, address+"/test")
 	if err := publisher.PushAudio(audioFrame{timestamp: 1000, payload: multi}, parameters); err != nil {
 		t.Fatal(err)
 	}
 	if err := publisher.PushAudio(audioFrame{timestamp: 1064, payload: single}, parameters); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push([]byte{0, 0, 0, 1, 0x41, 0x80}, 1010); err != nil {
+	if err := publisher.Push(testPFrame, 1010); err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.Push(testPFrame, 1020); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,7 +72,7 @@ func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
 	defer deadline.Stop()
 	for len(video) < 2 || len(audio) < 3 {
 		select {
-		case packet := <-handler.packets:
+		case packet := <-packets:
 			switch packet.media {
 			case description.MediaTypeVideo:
 				if packet.marker {
@@ -114,24 +96,8 @@ func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
 }
 
 func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
-	handler := &publisherTestRTSPHandler{
-		recorded: make(chan struct{}, 3),
-		closed:   make(chan struct{}, 3),
-		packets:  make(chan observedRTP, 32),
-	}
-	server := &gortsplib.Server{Handler: handler, RTSPAddress: "127.0.0.1:0"}
-	handler.server = server
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	port := server.NetListener().Addr().(*net.TCPAddr).Port
-
-	publisher, err := newVideoPublisher(context.Background(),
-		fmt.Sprintf("rtsp://127.0.0.1:%d/test", port))
-	if err != nil {
-		t.Fatal(err)
-	}
+	server, address := startTestRTSPServer(t)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/test"})
 	defer publisher.Close()
 	publisher.sps = []byte{0x67, 0x42, 0x00, 0x1e, 0xf4, 0x21, 0x32}
 	publisher.pps = []byte{0x68, 0xc0}
@@ -146,9 +112,9 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 	}
 
 	if err := publisher.start(); err != nil {
-		t.Fatalf("complete RTSP ANNOUNCE/SETUP/RECORD: %v", err)
+		t.Fatalf("publish RTSP stream: %v", err)
 	}
-	waitForPublisherRecord(t, handler.recorded, 1)
+	packets := readTestRTSPPackets(t, address+"/test")
 
 	configurations := []struct {
 		sps, pps []byte
@@ -164,15 +130,10 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 			t.Fatalf("publish changed SPS/PPS: %v", err)
 		}
 		if !publisher.started || !publisher.waitingIDR || publisher.Generation() != 1 {
-			t.Fatal("publisher did not keep its session while waiting for IDR")
-		}
-		select {
-		case <-handler.closed:
-			t.Fatal("RTSP session closed after parameter change")
-		default:
+			t.Fatal("publisher did not keep its stream while waiting for IDR")
 		}
 		before := publisher.PublishedFrames()
-		if err := publisher.Push([]byte{0, 0, 0, 1, 0x41, 0x80}, uint32((index+2)*33)); err != nil {
+		if err := publisher.Push(testPFrame, uint32((index+2)*33)); err != nil {
 			t.Fatalf("non-IDR while waiting: %v", err)
 		}
 		if publisher.PublishedFrames() != before || !publisher.waitingIDR {
@@ -182,7 +143,7 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 			t.Fatalf("audio while waiting for IDR: %v", err)
 		}
 		select {
-		case packet := <-handler.packets:
+		case packet := <-packets:
 			if packet.media != description.MediaTypeAudio {
 				t.Fatal("non-IDR video was published while waiting")
 			}
@@ -204,7 +165,7 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 		deadline := time.After(time.Second)
 		for len(decoded) == 0 {
 			select {
-			case packet := <-handler.packets:
+			case packet := <-packets:
 				if packet.media != description.MediaTypeVideo {
 					t.Fatal("unexpected audio after IDR")
 				}
@@ -224,67 +185,6 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 	}
 }
 
-func TestPublisherClassifiesRTSPFailure(t *testing.T) {
-	for _, method := range []string{"ANNOUNCE", "SETUP", "RECORD"} {
-		for _, test := range []struct {
-			name      string
-			status    base.StatusCode
-			wantError error
-			retryable bool
-		}{
-			{name: "unavailable", status: base.StatusServiceUnavailable, wantError: ErrVideoStartup, retryable: true},
-			{name: "forbidden", status: base.StatusForbidden, wantError: ErrVideoFatal},
-		} {
-			t.Run(method+"/"+test.name, func(t *testing.T) {
-				handler := &publisherTestRTSPHandler{
-					recorded: make(chan struct{}, 1),
-					closed:   make(chan struct{}, 1),
-					failAt:   method,
-					status:   test.status,
-				}
-				server := &gortsplib.Server{Handler: handler, RTSPAddress: "127.0.0.1:0"}
-				handler.server = server
-				if err := server.Start(); err != nil {
-					t.Fatal(err)
-				}
-				defer server.Close()
-				port := server.NetListener().Addr().(*net.TCPAddr).Port
-				publisher, err := newVideoPublisher(context.Background(), fmt.Sprintf("rtsp://127.0.0.1:%d/test", port))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer publisher.Close()
-				publisher.sps = []byte{0x67, 0x42, 0, 0x1e, 0xf4, 0x21, 0x32}
-				publisher.pps = []byte{0x68, 0xc0}
-				err = publisher.start()
-				if !errors.Is(err, test.wantError) || retryableSessionError(err) != test.retryable {
-					t.Fatalf("%d at %s: error = %v, want %v (retryable=%t)", test.status, method, err, test.wantError, test.retryable)
-				}
-			})
-		}
-	}
-}
-
-func waitForPublisherRecord(t *testing.T, recorded <-chan struct{}, generation int) {
-	t.Helper()
-	select {
-	case <-recorded:
-	case <-time.After(time.Second):
-		t.Fatalf("RTSP server did not receive RECORD for generation %d", generation)
-	}
-}
-
-type publisherTestRTSPHandler struct {
-	server   *gortsplib.Server
-	mu       sync.Mutex
-	streams  map[*gortsplib.ServerSession]*gortsplib.ServerStream
-	recorded chan struct{}
-	closed   chan struct{}
-	packets  chan observedRTP
-	failAt   string
-	status   base.StatusCode
-}
-
 type observedRTP struct {
 	media     description.MediaType
 	timestamp uint32
@@ -292,72 +192,45 @@ type observedRTP struct {
 	packet    *rtp.Packet
 }
 
-func (handler *publisherTestRTSPHandler) OnAnnounce(
-	ctx *gortsplib.ServerHandlerOnAnnounceCtx,
-) (*base.Response, error) {
-	if handler.failAt == "ANNOUNCE" {
-		return &base.Response{StatusCode: handler.status}, nil
+// readTestRTSPPackets plays every media of rawURL; the stream must stay
+// published for the rest of the test.
+func readTestRTSPPackets(t *testing.T, rawURL string) <-chan observedRTP {
+	t.Helper()
+	u, err := base.ParseURL(rawURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	stream := &gortsplib.ServerStream{Server: handler.server, Desc: ctx.Description}
-	if err := stream.Initialize(); err != nil {
-		return &base.Response{StatusCode: base.StatusInternalServerError}, err
+	protocol := gortsplib.ProtocolTCP
+	client := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &protocol}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
 	}
-	handler.mu.Lock()
-	if handler.streams == nil {
-		handler.streams = make(map[*gortsplib.ServerSession]*gortsplib.ServerStream)
+	t.Cleanup(client.Close)
+	desc, _, err := client.Describe(u)
+	if err != nil {
+		t.Fatal(err)
 	}
-	handler.streams[ctx.Session] = stream
-	handler.mu.Unlock()
-	return &base.Response{StatusCode: base.StatusOK}, nil
+	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
+		t.Fatal(err)
+	}
+	packets := make(chan observedRTP, 64)
+	client.OnPacketRTPAny(func(media *description.Media, _ format.Format, packet *rtp.Packet) {
+		packets <- observedRTP{media: media.Type, timestamp: packet.Timestamp, marker: packet.Marker, packet: packet.Clone()}
+	})
+	if _, err := client.Play(nil); err != nil {
+		t.Fatal(err)
+	}
+	return packets
 }
 
-func (handler *publisherTestRTSPHandler) OnSetup(
-	*gortsplib.ServerHandlerOnSetupCtx,
-) (*base.Response, *gortsplib.ServerStream, error) {
-	if handler.failAt == "SETUP" {
-		return &base.Response{StatusCode: handler.status}, nil, nil
-	}
-	return &base.Response{StatusCode: base.StatusOK}, nil, nil
-}
-
-func (handler *publisherTestRTSPHandler) OnRecord(
-	ctx *gortsplib.ServerHandlerOnRecordCtx,
-) (*base.Response, error) {
-	if handler.failAt == "RECORD" {
-		return &base.Response{StatusCode: handler.status}, nil
-	}
-	if handler.packets != nil {
-		ctx.Session.OnPacketRTPAny(func(media *description.Media, _ format.Format, packet *rtp.Packet) {
-			handler.packets <- observedRTP{media: media.Type, timestamp: packet.Timestamp, marker: packet.Marker, packet: packet.Clone()}
-		})
-	}
-	handler.recorded <- struct{}{}
-	return &base.Response{StatusCode: base.StatusOK}, nil
-}
-
-func (handler *publisherTestRTSPHandler) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
-	handler.mu.Lock()
-	stream := handler.streams[ctx.Session]
-	delete(handler.streams, ctx.Session)
-	handler.mu.Unlock()
-	if stream != nil {
-		stream.Close()
-	}
-	handler.closed <- struct{}{}
-}
-
-func TestMediaMTXPublicationDecodesWithFFmpeg(t *testing.T) {
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
+func TestPublicationDecodesWithFFmpeg(t *testing.T) {
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
 	dir := t.TempDir()
 	videoPath := filepath.Join(dir, "synthetic.ts")
 	generateSyntheticVideo(t, ffmpeg, videoPath)
-	port := startMediaMTX(t, mediamtx, filepath.Join(dir, "mediamtx.yml"))
-	publishURL := fmt.Sprintf("rtsp://127.0.0.1:%d/synthetic", port)
-	publisher, err := newVideoPublisher(context.Background(), publishURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	server, address := startTestRTSPServer(t)
+	publishURL := address + "/synthetic"
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/synthetic"})
 	defer publisher.Close()
 
 	file, err := os.Open(videoPath)
@@ -428,8 +301,7 @@ func TestMediaMTXPublicationDecodesWithFFmpeg(t *testing.T) {
 	}
 }
 
-func TestMediaMTXAudioVideoPublicationDecodesWithFFmpeg(t *testing.T) {
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
+func TestAudioVideoPublicationDecodesWithFFmpeg(t *testing.T) {
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
 	ffprobe := os.Getenv("NETVUE_TEST_FFPROBE")
 	dir := t.TempDir()
@@ -452,12 +324,9 @@ func TestMediaMTXAudioVideoPublicationDecodesWithFFmpeg(t *testing.T) {
 			t.Fatalf("marshal synthetic AAC frame: %v", err)
 		}
 	}
-	port := startMediaMTX(t, mediamtx, filepath.Join(dir, "mediamtx.yml"))
-	publishURL := fmt.Sprintf("rtsp://127.0.0.1:%d/synthetic-av", port)
-	publisher, err := newVideoPublisher(context.Background(), publishURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	server, address := startTestRTSPServer(t)
+	publishURL := address + "/synthetic-av"
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/synthetic-av"})
 	defer publisher.Close()
 
 	audioParameters := &audioParameters{sampleRate: adts[0].SampleRate, sampleSize: 16, channels: adts[0].ChannelCount}
@@ -654,68 +523,4 @@ func generateSyntheticAudio(t *testing.T, ffmpeg, outputPath string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("generate synthetic AAC: %v; output: %s", err, output)
 	}
-}
-
-func startMediaMTX(t *testing.T, executable, configPath string) int {
-	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	config := fmt.Sprintf(`logLevel: error
-logDestinations: [stdout]
-rtsp: true
-rtspAddress: 127.0.0.1:%d
-rtspTransports: [tcp]
-rtspEncryption: "no"
-rtmp: false
-hls: false
-webrtc: false
-srt: false
-moq: false
-api: false
-metrics: false
-pprof: false
-playback: false
-pathDefaults:
-  record: false
-  overridePublisher: false
-paths:
-  all_others:
-`, port)
-	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var logs bytes.Buffer
-	command := exec.Command(executable, configPath)
-	command.Stdout = &logs
-	command.Stderr = &logs
-	if err := command.Start(); err != nil {
-		t.Fatalf("start loopback MediaMTX: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = command.Process.Kill()
-		_ = command.Wait()
-		if t.Failed() {
-			t.Logf("MediaMTX logs: %s", logs.String())
-		}
-	})
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
-		if err == nil {
-			if closeErr := conn.Close(); closeErr != nil {
-				t.Fatal(closeErr)
-			}
-			return port
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("MediaMTX did not open its loopback listener: %s", logs.String())
-	return 0
 }

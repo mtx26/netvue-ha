@@ -1,10 +1,11 @@
-// One RTCPeerConnection for video, camera audio and push-to-talk.
-// It negotiates exactly once: createOffer/setLocalDescription are never called again.
+// One RTCPeerConnection through HA (camera/webrtc/*, go2rtc): video received, and one
+// sendrecv audio transceiver that receives the camera sound and carries the microphone
+// for push-to-talk. It negotiates exactly once: createOffer/setLocalDescription are
+// never called again; push-to-talk only swaps the sender track.
 
 import { describeError } from "./signalling.js";
 import { MIC_CONSTRAINTS, PttController } from "./ptt.js";
 
-export const PTT_CHANNEL = "netvue-ptt";
 export const LIMITS = {
   answerMs: 25000,
   iceMs: 15000,
@@ -80,12 +81,9 @@ export class NetvueConnection {
     pc.ontrack = (event) => this._onTrack(event);
     pc.addTransceiver("video", { direction: "recvonly" });
     const audio = pc.addTransceiver("audio", { direction: "sendrecv" });
-    const channel = pc.createDataChannel(PTT_CHANNEL, { ordered: true });
     this._ptt = new PttController({
-      channel,
       sender: audio.sender,
       getUserMedia: o.getUserMedia,
-      timers: this._timers,
       onChange: o.onPttChange,
       onError: o.onPttError,
     });

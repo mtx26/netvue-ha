@@ -16,10 +16,12 @@ type Frame struct {
 	Key  bool
 }
 
-// SolidH264 returns count IDR access units that decode to one solid colour.
-// Every unit carries SPS, PPS and an I_PCM IDR slice, so it decodes on its own
-// and needs no encoder. Width and height must be multiples of 16. The stream is
-// baseline profile 4:2:0, profile-level-id 42e01f.
+const gopLength = 16
+
+// SolidH264 returns count access units that decode to one solid colour, in
+// GOPs of 16 like a camera: SPS, PPS and an I_PCM IDR slice, then all-skip P
+// slices (a static scene). It needs no encoder. Width and height must be
+// multiples of 16. The stream is baseline profile 4:2:0, profile-level-id 42e01f.
 func SolidH264(width, height int, r, g, b uint8, count int) []Frame {
 	if width <= 0 || height <= 0 || width%16 != 0 || height%16 != 0 || count <= 0 {
 		panic("netvuetest: invalid H.264 fixture geometry")
@@ -42,11 +44,16 @@ func SolidH264(width, height int, r, g, b uint8, count int) []Frame {
 	sps := nal(0x67, spsRBSP(width/16, height/16))
 	pps := nal(0x68, ppsRBSP())
 	frames := make([]Frame, count)
+	macroblocks := width / 16 * (height / 16)
 	for i := range frames {
+		if i%gopLength != 0 {
+			frames[i] = Frame{Data: nal(0x41, pSkipRBSP(macroblocks, i%gopLength))}
+			continue
+		}
 		var unit bytes.Buffer
 		unit.Write(sps)
 		unit.Write(pps)
-		unit.Write(nal(0x65, idrRBSP(width/16*(height/16), i&1, y, u, v)))
+		unit.Write(nal(0x65, idrRBSP(macroblocks, (i/gopLength)&1, y, u, v)))
 		frames[i] = Frame{Data: unit.Bytes(), Key: true}
 	}
 	return frames
@@ -161,6 +168,23 @@ func idrRBSP(macroblocks, idrID int, y, u, v byte) []byte {
 		w.buf = append(w.buf, bytes.Repeat([]byte{v}, 64)...)
 		w.bits += 384 * 8
 	}
+	w.trailing()
+	return w.buf
+}
+
+// pSkipRBSP is a P slice that copies its reference; frameNum must stay below
+// gopLength (log2_max_frame_num = 4).
+func pSkipRBSP(macroblocks, frameNum int) []byte {
+	w := &bitWriter{}
+	w.ue(0) // first_mb_in_slice
+	w.ue(5) // P slice, all slices of the picture
+	w.ue(0) // pps id
+	w.u(4, uint(frameNum))
+	w.bit(0) // num_ref_idx_active_override
+	w.bit(0) // ref_pic_list_modification_l0
+	w.bit(0) // adaptive_ref_pic_marking_mode
+	w.se(0)  // slice_qp_delta
+	w.ue(uint(macroblocks))
 	w.trailing()
 	return w.buf
 }

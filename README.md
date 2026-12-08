@@ -1,7 +1,8 @@
 # Netvue Bridge
 
 Passerelle locale Netvue LAN → H.264/RTSP → Home Assistant. Une application
-Go gère plusieurs caméras et publie vers MediaMTX ; l'intégration HA Python
+Go gère plusieurs caméras et les sert en RTSP comme des caméras IP standard
+(micro par backchannel ONVIF) ; l'intégration HA Python
 conserve la configuration et pilote l'API locale.
 
 ## Installation
@@ -30,7 +31,7 @@ et la [roadmap](docs/roadmap.md).
 
 `cmd/netvue-bridge/` : commandes ; `internal/netvue/` : protocole et vidéo ;
 `internal/manager/` : sessions multi-caméra et API ; `custom_components/` :
-intégration HA ; `deployment/` : stack et MediaMTX ; `tests/` : tests
+intégration HA ; `deployment/` : stack (pont et Frigate) ; `tests/` : tests
 synthétiques.
 `findings/`, `input/`, `tools/` et les captures peuvent contenir des données
 privées et sont ignorés par Git.

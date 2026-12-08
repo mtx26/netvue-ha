@@ -20,14 +20,10 @@ type multiCameraPublisher struct {
 	done   chan error
 }
 
-func startMultiCameraPublisher(t *testing.T, url string, frames [][]byte) *multiCameraPublisher {
+func startMultiCameraPublisher(t *testing.T, output RTSPOutput, frames [][]byte) *multiCameraPublisher {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	publisher, err := newVideoPublisher(ctx, url)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
+	publisher := newVideoPublisher(output)
 	p := &multiCameraPublisher{cancel: cancel, done: make(chan error, 1)}
 	ready := make(chan struct{})
 	go func() {
@@ -60,9 +56,9 @@ func startMultiCameraPublisher(t *testing.T, url string, frames [][]byte) *multi
 	case <-ready:
 	case err := <-p.done:
 		p.done = nil
-		t.Fatalf("start publisher %s: %v", url, err)
+		t.Fatalf("start publisher %s: %v", output.Path, err)
 	case <-time.After(10 * time.Second):
-		t.Fatalf("publisher %s did not start", url)
+		t.Fatalf("publisher %s did not start", output.Path)
 	}
 	return p
 }
@@ -208,19 +204,19 @@ func multiCameraFrames(t *testing.T, ffmpeg, path, color, size string) [][]byte 
 	return frames
 }
 
-func TestMediaMTXMultiCameraIsolation(t *testing.T) {
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
+func TestRTSPServerMultiCameraIsolation(t *testing.T) {
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
 	dir := t.TempDir()
 	red := multiCameraFrames(t, ffmpeg, filepath.Join(dir, "red.ts"), "red", "160x90")
 	blue := multiCameraFrames(t, ffmpeg, filepath.Join(dir, "blue.ts"), "blue", "160x90")
 	redLarge := multiCameraFrames(t, ffmpeg, filepath.Join(dir, "red-large.ts"), "red", "320x180")
-	port := startMediaMTX(t, mediamtx, filepath.Join(dir, "mediamtx.yml"))
-	urlA := fmt.Sprintf("rtsp://127.0.0.1:%d/camera-a", port)
-	urlB := fmt.Sprintf("rtsp://127.0.0.1:%d/camera-b", port)
+	server, address := startTestRTSPServer(t)
+	outputA := RTSPOutput{Server: server, Path: "/camera-a"}
+	outputB := RTSPOutput{Server: server, Path: "/camera-b"}
+	urlA, urlB := address+outputA.Path, address+outputB.Path
 
-	a := startMultiCameraPublisher(t, urlA, red)
-	b := startMultiCameraPublisher(t, urlB, blue)
+	a := startMultiCameraPublisher(t, outputA, red)
+	b := startMultiCameraPublisher(t, outputB, blue)
 	readerA := startMultiCameraDecoder(t, ffmpeg, urlA, 160, 90)
 	readerB := startMultiCameraDecoder(t, ffmpeg, urlB, 160, 90)
 	readerA.expect(t, time.Time{}, true)
@@ -228,7 +224,7 @@ func TestMediaMTXMultiCameraIsolation(t *testing.T) {
 
 	a.stop(t)
 	readerB.expect(t, time.Now(), false)
-	a = startMultiCameraPublisher(t, urlA, redLarge)
+	a = startMultiCameraPublisher(t, outputA, redLarge)
 	readerA2 := startMultiCameraDecoder(t, ffmpeg, urlA, 320, 180)
 	readerA2.expect(t, time.Time{}, true)
 	readerB.expect(t, time.Now(), false)

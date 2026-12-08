@@ -66,17 +66,15 @@ func TestCloudflareTURNLocalCredentials(t *testing.T) {
 	manager.turn = newCloudflareTURN(turnSettings{})
 	handler := manager.Handler()
 	const path = "/api/v1/webrtc/ice"
-	if got := requestWebRTC(t, handler, "GET", path, nil); got.Code != 204 {
-		t.Fatalf("disabled: status %d", got.Code)
-	}
+	request(t, handler, "GET", path, "", http.StatusNoContent)
 	manager.turn = turn
 	for range 2 {
-		got := requestWebRTC(t, handler, "GET", path, nil)
+		got := request(t, handler, "GET", path, "", http.StatusOK)
 		body := got.Body.String()
-		if got.Code != 200 || got.Header().Get("Cache-Control") != "no-store" ||
+		if got.Header().Get("Cache-Control") != "no-store" ||
 			!strings.Contains(body, "temporary-secret") || !strings.Contains(body, "turns:turn.cloudflare.com:443") ||
 			strings.Contains(body, "test-api-token") || strings.Contains(body, "test-id") || strings.Contains(body, ":53?") {
-			t.Fatalf("incorrect local ICE response: status %d", got.Code)
+			t.Fatal("incorrect local ICE response")
 		}
 	}
 	if calls != 1 {
@@ -84,11 +82,10 @@ func TestCloudflareTURNLocalCredentials(t *testing.T) {
 	}
 	turn.expires = time.Now().Add(12 * time.Minute)
 	status = http.StatusUnauthorized
-	if got := requestWebRTC(t, handler, "GET", path, nil); got.Code != 200 {
-		t.Fatal("refresh error discarded still usable credentials")
-	}
+	// A refresh error keeps still usable credentials.
+	request(t, handler, "GET", path, "", http.StatusOK)
 	turn.expires = time.Now().Add(-time.Minute)
-	if got := requestWebRTC(t, handler, "GET", path, nil); got.Code != 503 || strings.Contains(got.Body.String(), "temporary-secret") {
+	if got := request(t, handler, "GET", path, "", http.StatusServiceUnavailable); strings.Contains(got.Body.String(), "temporary-secret") {
 		t.Fatal("expired credentials were exposed")
 	}
 	if calls != 2 {

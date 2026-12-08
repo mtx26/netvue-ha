@@ -208,8 +208,10 @@ Après succès du login, envoyer par exemple :
 ```
 
 Les dates sont fictives. `P[0]=1` correspond à la tâche LIVE ; `P[1]`
-contient les couples `[type,niveau]` : vidéo `1`, audio `2`, niveau `0` dans
-le choix Go. Le niveau est la qualité (0 AUTO, 1 HD, 2 BALANCE, 3 SD) ; sur
+contient les couples `[type,niveau]` : vidéo `1`, audio `2`. Choix Go : `serve`
+demande la vidéo au niveau `1` pour le flux principal et `3`, sans audio, pour
+le sous-flux ; les commandes `test`, `run` et `talk` demandent le niveau `0`.
+L'audio est au niveau `0`. Le niveau est la qualité (0 AUTO, 1 HD, 2 BALANCE, 3 SD) ; sur
 les caméras testées, `1` donne 1080p, `2` et `3` 360p ; `0` démarre en 360p
 puis peut monter seul en 1080p
 ([protocole, phase 71](./netvue-protocol.md)). `P[2]` contient début et fin en **secondes Unix** ; Go utilise
@@ -224,9 +226,10 @@ profondeur de 1 bit**.
 
 Go demande l'audio si la découverte l'annonce ; si la sélection A/V est
 refusée, il essaie une fois en vidéo seule. Il exige l'ACK LIVE avant un
-paquet média et accepte d'autres unités de commande dans le flux. Lors d'un
-test historique, deux ACK `A=3` ont été observés pour une sélection ; le
-second est arrivé après le début des médias. Sa cause est inconnue.
+paquet média et accepte d'autres unités de commande dans le flux. Un
+second ACK `A=3` arrive en cours de flux lorsque AUTO change de résolution ou
+après une re-sélection ; Go le traite comme le premier
+([protocole, phases 71 et 72](./netvue-protocol.md)).
 
 ### Direction audio
 
@@ -348,11 +351,11 @@ Le pont compte les paquets RTP uniquement constitués de bourrage dans la
 séquence, sans les décoder comme Opus ni modifier l'horloge audio. Ce cas est
 couvert synthétiquement ; les paquets vides sans bourrage restent rejetés.
 
-Le push-to-talk est piloté explicitement (canal de données `netvue-ptt`,
-voir [architecture](./architecture.md)), non par la présence de RTP : le
-talkback s'ouvre sur `start` et se ferme sur `stop`, timeout de keepalive,
-60 s d'appui ou fermeture du pair. Le Netvue est traité en half-duplex
-applicatif (audio caméra du locuteur coupé pendant l'émission) ; le
+Choix Go : le micro arrive par le backchannel RTSP du pont (voir
+[architecture](./architecture.md)) ; le talkback s'ouvre au premier paquet et
+se ferme après 1 s sans paquet ou 60 s de parole continue. Le Netvue est traité
+en half-duplex applicatif (son de la caméra coupé localement par la carte
+pendant l'émission) ; le
 full-duplex Netvue n'est ni démontré ni supporté. La commande `P=3` est la
 seule attestée par l'APK ; sa restitution au haut-parleur n'est pas confirmée
 sur matériel réel. Une seule émission microphone est admise par caméra ;
@@ -378,8 +381,10 @@ son test média FFmpeg a été ignoré dans l'environnement de cette phase.
   de 30 s. Aucun de ces nombres n'est démontré obligatoire pour tous modèles.
 - Annuler les lectures et écritures bloquées en fermant la socket ; libérer
   l'encodeur, les processus, les goroutines et le lecteur RTSP à l'arrêt.
-  Empêcher deux sessions concurrentes ou deux émetteurs talkback pour une
-  même caméra, et isoler les états de caméras différentes.
+  Empêcher deux émetteurs talkback pour une même caméra, et isoler les états
+  de caméras différentes. La caméra accepte plusieurs sessions simultanées
+  (phase 71) ; Go en ouvre deux par caméra, de qualités différentes, et une
+  seule porte l'audio et le talkback.
 - Distinguer refus d'authentification, paquet invalide, timeout, flux absent,
   erreur audio et arrêt demandé. Borner les buffers, les allocations et les
   files de médias ; une panne audio ne devrait pas masquer une vidéo viable.
@@ -393,7 +398,7 @@ son test média FFmpeg a été ignoré dans l'environnement de cette phase.
 | Android ART / SDK | Exécuter expérimentalement des classes originales sur un environnement Android contrôlé. | Dépendances Android, natives, ressources, architecture CPU et initialisation à résoudre. Aucun test ART n'a été réalisé ici. |
 | Go `net`, `encoding/binary`, `encoding/json` | UDP/TCP, cadrage little-endian et commandes. | Les contrôles et les délais restent à implémenter explicitement. |
 | `gortsplib/v5`, `mediacommon/v2` | H.264, AAC et encapsulation RTP/RTSP du pont. | Ne remplacent pas le protocole Netvue. |
-| MediaMTX | Serveur RTSP séparé, consommable par HA. | Restreindre explicitement les écouteurs et protocoles inutiles. |
+| Serveur RTSP du pont (gortsplib) | Sert les flux comme une caméra IP, backchannel micro compris. | Boucle locale et TCP seulement ; aucune publication acceptée. |
 | Pion WebRTC/RTP et Opus | WebRTC HA et décodage du microphone du pont. | Ne valident pas le format AAC accepté par la caméra. |
 | FFmpeg/FFprobe | Encodage AAC, conversion Opus, inspection/décodage synthétique ou autorisé. | Encodage différent de l'encodeur natif Android ; une exécution doit être bornée et supervisée. |
 

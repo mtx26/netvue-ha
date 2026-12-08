@@ -5,7 +5,7 @@
 #   quick (default)  areas touched by uncommitted changes, or by the branch since
 #                    <ref> with --base; every area when nothing changed
 #   full             every area, go test -race ./... and short fuzzing
-# Go integration tests (FFmpeg/MediaMTX, E2E) run in CI only: on Windows they fail
+# Go integration tests (FFmpeg, E2E) run in CI only: on Windows they fail
 # for environment reasons. Only failing output is printed. Exit status 1 when a
 # step failed, 2 on usage error.
 set -uo pipefail
@@ -112,7 +112,7 @@ if has ha || has deploy; then
       step "pytest HA${xdist[*]:+ (${xdist[*]})}" "$py" -m pytest -q --show-capture=no --disable-warnings "${xdist[@]}" tests/ha \
         tests/test_home_assistant_integration.py tests/test_home_assistant_webrtc.py tests/test_ha_go_e2e_synthetic.py
     fi
-    has deploy && step "Portainer/MediaMTX config" "$py" -m pytest -q tests/test_portainer_config.py
+    has deploy && step "Portainer stack config" "$py" -m pytest -q tests/test_portainer_config.py
   else
     failed=1
     results+=("FAIL  no Python with homeassistant+pytest (NETVUE_HA_PYTHON=${NETVUE_HA_PYTHON:-unset}; see docs/testing.md)")
@@ -128,8 +128,7 @@ fi
 
 echo "== summary"
 [ ${#results[@]} -gt 0 ] && printf '%s\n' "${results[@]}"
-touched '^ai-service/' && echo "note  ai-service/ has no CI tests; its unit tests need onnxruntime (ai-service/requirements.txt)"
-has go && echo "note  Go integration tests (FFmpeg, MediaMTX, E2E) skip locally and run in CI"
+has go && echo "note  Go integration tests (FFmpeg, E2E) skip locally and run in CI"
 { has go || has ha || has deploy; } &&
   echo "note  CI only: Docker image smoke test, Portainer stack render, HA<->Go E2E in Docker containers"
 [ -z "$areas" ] && echo "no CI-checked area touched"

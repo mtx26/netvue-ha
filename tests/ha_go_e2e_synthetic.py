@@ -157,8 +157,6 @@ async def wait_manager_camera_state(host: str, wanted: str, timeout: float = 20)
 
 async def main():
     component = Path(os.environ["NETVUE_TEST_COMPONENT"])
-    mediamtx = Path(os.environ["NETVUE_TEST_MEDIAMTX"])
-    config = Path(os.environ["NETVUE_TEST_MEDIAMTX_CONFIG"])
     bridge = Path(os.environ["NETVUE_TEST_GO_BRIDGE"])
     camera_host = os.environ["NETVUE_TEST_CAMERA_HOST"]
     camera2_host = os.environ["NETVUE_TEST_CAMERA_2_HOST"]
@@ -170,20 +168,16 @@ async def main():
 
     with (
         tempfile.TemporaryDirectory(prefix="netvue-ha-go-") as directory,
-        tempfile.TemporaryFile() as server_logs,
         tempfile.TemporaryFile() as bridge_logs,
     ):
         root = Path(directory)
         custom_components = root / "custom_components"
         custom_components.mkdir()
         shutil.copytree(component, custom_components / "netvue_local")
-        server = subprocess.Popen([str(mediamtx), str(config)], stdout=subprocess.DEVNULL,
-                                  stderr=server_logs)
         bridge_process = None
         hass = None
 
         try:
-            await wait_port(8554, server)
             for _ in range(100):
                 try:
                     _, writer = await asyncio.open_connection(camera_host, 5555)
@@ -198,9 +192,13 @@ async def main():
             bridge_process = subprocess.Popen(
                 [str(bridge), "serve", "--source", bridge_host],
                 stdout=subprocess.DEVNULL, stderr=bridge_logs,
-                env={**os.environ, "GORACE": os.getenv("GORACE", "") + " log_path=stderr"},
+                # One session per camera: this scenario counts logins and injects one
+                # fault at a time. The Go E2E tests cover the sub-stream session.
+                env={**os.environ, "NETVUE_SUB_STREAM": "0",
+                     "GORACE": os.getenv("GORACE", "") + " log_path=stderr"},
             )
             await wait_port(8765, bridge_process)
+            await wait_port(8554, bridge_process)
             hass = core.HomeAssistant(str(root))
             loader.async_setup(hass)
             hass.config.skip_pip = True
@@ -439,7 +437,7 @@ async def main():
                 ) as response:
                     if response.status != 404:
                         raise RuntimeError("Go manager retained the unloaded camera")
-            print("HA -> Go discovery -> synthetic Netvue -> Go -> MediaMTX -> HA JPEG: "
+            print("HA -> Go discovery -> synthetic Netvue -> Go RTSP -> HA JPEG: "
                   "failure diagnostic, explicit restart and unload verified", flush=True)
             print("Go multi-camera E2E: camera B failure isolated, reconnect and RTSP decode verified",
                   flush=True)
@@ -455,10 +453,7 @@ async def main():
                 try:
                     await stop_process(bridge_process, "Go bridge")
                 finally:
-                    try:
-                        await stop_process(server, "MediaMTX")
-                    finally:
-                        check_bridge_race_report(bridge_logs)
+                    check_bridge_race_report(bridge_logs)
 
 
 if __name__ == "__main__":

@@ -15,12 +15,11 @@ import (
 )
 
 // talkSink is intentionally synchronous: it bounds buffered microphone audio.
+// netvue.TalkStream implements it.
 type talkSink interface {
 	AudioFormat() (int, int)
 	WriteADTS(context.Context, []byte) error
 	Close(context.Context) error
-	Done() <-chan struct{}
-	Err() error
 }
 
 type rtpAudioReader interface {

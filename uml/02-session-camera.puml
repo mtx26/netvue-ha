@@ -1,5 +1,5 @@
 @startuml
-title Session caméra — Go, protocole Netvue et publication MediaMTX
+title Session caméra — Go, protocole Netvue et serveur RTSP du pont
 autonumber
 
 actor "CLI ou Manager" as Caller
@@ -8,17 +8,16 @@ participant "Découverte UDP\ninternal/netvue/discovery.go" as Discovery
 participant "Caméra Netvue" as Camera
 participant "Protocole / LIVE\nprotocol.go, authentication.go" as Protocol
 participant "Récepteur LIVE\nsession.go" as Receiver
-participant "videoPublisher\nmedia.go / gortsplib v5" as Publisher
-participant "MediaMTX\nRTSP TCP" as MTX
+participant "videoPublisher\nvideo.go / gortsplib v5" as Publisher
+participant "Serveur RTSP du pont\nrtsp_server.go" as MTX
 participant "Superviseur\nsupervisor.go" as Supervisor
 
 Caller -> Session : démarrer session
 Session -> Session : valider les options\net la durée si bornée
 Session -> Session : valider URL RTSP loopback,\nIPv4 LAN source/caméra et adresses distinctes
-Session -> MTX : préflight TCP de l'écouteur RTSP
-alt paramètre invalide ou RTSP indisponible
+alt paramètre invalide
   Session --> Caller : erreur avec étape
-else préflight réussi
+else paramètres valides
   Session -> Discovery : envoyer requête UDP ciblée
   Discovery -> Camera : découverte
   Camera --> Discovery : réponse UDP
@@ -61,19 +60,14 @@ else préflight réussi
           alt SPS/PPS/IDR de démarrage pas encore réunis
             Publisher --> Receiver : attendre, échéance de démarrage bornée
           else trame prête
-            Publisher -> MTX : ANNOUNCE puis SETUP puis RECORD\nau premier IDR avec SPS/PPS
-            MTX --> Publisher : accepter ou refuser la publication
-            alt publication acceptée
-              Publisher -> MTX : paquets RTP H.264\n(et audio si sélectionné)
-              MTX --> Publisher : publication active
-              opt changement SPS/PPS
-                Publisher -> Publisher : attendre l'IDR suivant\navec les paramètres courants
-              end
-              opt changement du format audio
-                Publisher -> MTX : fermer puis recréer la publication
-              end
-            else erreur RTSP
-              Publisher --> Session : erreur classée fatale ou récupérable
+            Publisher -> MTX : publier le chemin au premier IDR avec SPS/PPS\n(H.264, audio, backchannel si audio)
+            MTX --> Publisher : chemin servi aux lecteurs\n(go2rtc, Frigate)
+            Publisher -> MTX : paquets RTP H.264\n(et audio si sélectionné)
+            opt changement SPS/PPS
+              Publisher -> MTX : recharger la description,\nattendre l'IDR suivant
+            end
+            opt changement du format audio
+              Publisher -> MTX : retirer puis republier le chemin\n(les lecteurs se reconnectent)
             end
           end
         end

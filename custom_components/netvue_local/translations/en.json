@@ -1,52 +1,4 @@
 {
-  "triggers": {
-    "object_entered": {
-      "name": "An object enters a zone",
-      "description": "Runs when an object of the selected type enters the zone.",
-      "fields": {
-        "entity_id": {
-          "name": "Camera zone"
-        },
-        "category": {
-          "name": "Object types"
-        },
-        "duration": {
-          "name": "Minimum duration",
-          "description": "Enter 0 to trigger as soon as the object enters the zone."
-        }
-      }
-    }
-  },
-  "conditions": {
-    "object_present": {
-      "name": "An object is present in a zone",
-      "description": "Checks whether an object of the selected type is currently detected in the zone.",
-      "fields": {
-        "entity_id": {
-          "name": "Camera zone"
-        },
-        "category": {
-          "name": "Object types"
-        }
-      }
-    }
-  },
-  "selector": {
-    "object_category": {
-      "options": {
-        "all": "All objects",
-        "person": "Person",
-        "car": "Car",
-        "bicycle": "Bicycle",
-        "motorcycle": "Motorcycle",
-        "bus": "Bus",
-        "truck": "Truck",
-        "cat": "Cat",
-        "dog": "Dog",
-        "bird": "Bird"
-      }
-    }
-  },
   "config": {
     "step": {
       "user": {
@@ -59,12 +11,7 @@
         "description": "Enter a display name and IPv4 address. The integration creates a unique stream and asks the bridge to start it.",
         "data": {
           "name": "Display name",
-          "host": "Camera IPv4 address",
-          "ai_enabled": "AI detection enabled",
-          "ai_confidence": "Minimum confidence",
-          "ai_fps": "Analyzed frames per second",
-          "ai_confirmation_frames": "Confirmation frames",
-          "ai_zones": "Normalized JSON zones"
+          "host": "Camera IPv4 address"
         }
       },
       "discovery": {
@@ -78,12 +25,7 @@
         "data": {
           "name": "Display name",
           "host": "Discovered camera",
-          "manual": "Enter an address manually",
-          "ai_enabled": "AI detection enabled",
-          "ai_confidence": "Minimum confidence",
-          "ai_fps": "Analyzed frames per second",
-          "ai_confirmation_frames": "Confirmation frames",
-          "ai_zones": "Normalized JSON zones"
+          "manual": "Enter an address manually"
         }
       }
     },
@@ -105,9 +47,6 @@
         "description": "Choose the settings page to open.",
         "menu_options": {
           "camera": "Camera (IP address)",
-          "detection": "AI detection",
-          "zones": "Detection zones",
-          "player": "Player and annotations",
           "global_settings": "Global settings (all cameras)"
         }
       },
@@ -118,38 +57,10 @@
           "host": "Camera IPv4 address"
         }
       },
-      "detection": {
-        "title": "AI detection",
-        "description": "Image analysis settings for this camera.",
-        "data": {
-          "ai_enabled": "AI detection enabled",
-          "ai_confidence": "Minimum confidence",
-          "ai_fps": "Analysed frames per second",
-          "ai_confirmation_frames": "Confirmation frames"
-        }
-      },
-      "zones": {
-        "title": "Detection zones",
-        "description": "[Open the graphical zone editor]({zones_url}) to draw the zone on the camera image. The field below allows advanced JSON input (coordinates between 0 and 1).",
-        "data": {
-          "ai_zones": "Normalised JSON zones"
-        }
-      },
-      "player": {
-        "title": "Player and annotations",
-        "description": "Default display of detection boxes.",
-        "data": {
-          "overlay_live": "Live annotations by default",
-          "overlay_replay": "Replay annotations by default",
-          "overlay_export": "Export annotations by default"
-        }
-      },
       "global_settings": {
         "title": "Global settings",
-        "description": "These settings apply to every camera. Storage: 0 = unlimited. Stored TURN token: {turn_token_status}. Leave the token empty to keep it; clear it only with TURN disabled.",
+        "description": "These settings apply to every camera. Stored TURN token: {turn_token_status}. Leave the token empty to keep it; clear it only with TURN disabled.",
         "data": {
-          "retention_days": "Recording retention (days)",
-          "storage_limit_gb": "Storage limit (GiB)",
           "turn_enabled": "TURN relay enabled",
           "turn_key_id": "TURN key ID",
           "turn_api_token": "New TURN API token (secret)",
@@ -159,10 +70,9 @@
     },
     "error": {
       "invalid_input": "Invalid IPv4 address.",
-      "invalid_ai_zones": "Zones must be a valid JSON object with normalized coordinates between 0 and 1.",
       "already_configured": "This camera is already configured.",
       "bridge_unavailable": "Netvue Bridge is unavailable; retry saving the options.",
-      "invalid_global_settings": "Check retention and storage. Enabled TURN requires a key and token; disable TURN before clearing its token."
+      "invalid_global_settings": "Enabled TURN requires a key and token; disable TURN before clearing its token."
     },
     "abort": {
       "already_configured": "This camera is already configured."
@@ -171,32 +81,9 @@
   "entity": {
     "binary_sensor": {
       "rtsp_available": {"name": "RTSP H.264 stream available"},
-      "camera_unavailable": {"name": "Camera unavailable"},
-      "ai_detection": {"name": "AI detection"}
+      "camera_unavailable": {"name": "Camera unavailable"}
     },
     "sensor": {
-      "detected_objects": {
-        "name": "Detected objects",
-        "state": {
-          "none": "No objects detected",
-          "disabled": "AI disabled",
-          "starting": "AI starting",
-          "reconnecting": "Stream reconnecting",
-          "inference_error": "AI detection error",
-          "stream_unavailable": "Stream unavailable",
-          "not_configured": "AI not configured",
-          "unknown": "Unidentified object",
-          "person": "Person",
-          "bird": "Bird",
-          "cat": "Cat",
-          "dog": "Dog",
-          "car": "Car",
-          "bus": "Bus",
-          "truck": "Truck",
-          "bicycle": "Bicycle",
-          "motorcycle": "Motorcycle"
-        }
-      },
       "session": {
         "name": "Session status",
         "state": {
@@ -215,7 +102,6 @@
           "connection_unavailable": "Camera unavailable, retrying",
           "recovered": "Video restored",
           "stream_unavailable": "Video stream unavailable",
-          "ai_unavailable": "AI service unavailable",
           "bridge_unavailable": "Netvue manager unavailable",
           "authentication_failed": "Authentication rejected",
           "connection_failed": "Unable to connect to camera",
@@ -227,24 +113,10 @@
           "session_failed": "Session failed",
           "session_unknown": "Session status unknown"
         }
-      },
-      "recording": {
-        "name": "Recording",
-        "state": {
-          "inactive": "Inactive",
-          "manual": "Manual",
-          "continuous": "Continuous"
-        }
       }
     },
     "button": {
-      "restart_session": {"name": "Restart session"},
-      "start_recording": {"name": "Start recording"},
-      "stop_recording": {"name": "Stop recording"}
-    },
-    "switch": {
-      "continuous_recording": {"name": "Continuous recording"},
-      "ai_detection_enabled": {"name": "AI detection"}
+      "restart_session": {"name": "Restart session"}
     }
   }
 }

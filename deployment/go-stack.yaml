@@ -1,148 +1,18 @@
 version: "3.8"
 
 services:
-  mediamtx:
-    image: bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc
-    command: ["/mediamtx.yml"]
-    user: "10001:10001"
-    read_only: true
-    cap_drop: [ALL]
-    networks: [host]
-    environment:
-      MTX_LOGLEVEL: "warn"
-      MTX_LOGDESTINATIONS: "stdout"
-      MTX_DUMPPACKETS: "false"
-      MTX_RTSP: "true"
-      MTX_RTSPADDRESS: "127.0.0.1:8554"
-      MTX_RTSPTRANSPORTS: "tcp"
-      MTX_RTSPENCRYPTION: "no"
-      MTX_RTMP: "false"
-      MTX_HLS: "false"
-      MTX_WEBRTC: "false"
-      MTX_SRT: "false"
-      MTX_MOQ: "false"
-      MTX_API: "true"
-      MTX_APIADDRESS: "127.0.0.1:9997"
-      MTX_METRICS: "false"
-      MTX_PPROF: "false"
-      MTX_PLAYBACK: "true"
-      MTX_PLAYBACKADDRESS: "127.0.0.1:9996"
-      MTX_PATHDEFAULTS_RECORD: "false"
-      MTX_PATHDEFAULTS_RECORDFORMAT: "fmp4"
-      MTX_PATHDEFAULTS_RECORDPATH: "/recordings/%path/%Y-%m-%d_%H-%M-%S-%f"
-      MTX_PATHDEFAULTS_RECORDPARTDURATION: "1s"
-      MTX_PATHDEFAULTS_RECORDSEGMENTDURATION: "10m"
-      MTX_PATHDEFAULTS_RECORDMAXPARTSIZE: "50M"
-      MTX_PATHDEFAULTS_RECORDDELETEAFTER: "0s"
-      MTX_PATHDEFAULTS_OVERRIDEPUBLISHER: "false"
-    volumes:
-      - type: volume
-        source: recordings
-        target: /recordings
-    stop_grace_period: 15s
-    deploy:
-      replicas: 1
-      placement:
-        constraints:
-          - node.hostname == ${NETVUE_NODE:?set the node shared with Home Assistant}
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 128M
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 3
-        window: 120s
-      update_config:
-        order: stop-first
-      rollback_config:
-        order: stop-first
-
-  recordings-init:
-    image: ${NETVUE_BRIDGE_IMAGE:-ghcr.io/mtx26/netvue-bridge-go:latest}
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [CHOWN, FOWNER]
-    networks: [host]
-    entrypoint: ["/bin/sh", "-ec"]
-    command: ["chmod u+rwx /recordings && chown 10001:10001 /recordings"]
-    volumes:
-      - type: volume
-        source: recordings
-        target: /recordings
-    deploy:
-      replicas: 1
-      placement:
-        constraints:
-          - node.hostname == ${NETVUE_NODE:?set the node shared with Home Assistant}
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 3
-
-  protected-recordings-init:
-    image: ${NETVUE_BRIDGE_IMAGE:-ghcr.io/mtx26/netvue-bridge-go:latest}
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [CHOWN, FOWNER]
-    networks: [host]
-    entrypoint: ["/bin/sh", "-ec"]
-    command: ["chmod u+rwx /recordings-protected && chown 10001:10001 /recordings-protected"]
-    volumes:
-      - type: volume
-        source: recordings-protected
-        target: /recordings-protected
-    deploy:
-      replicas: 1
-      placement:
-        constraints:
-          - node.hostname == ${NETVUE_NODE:?set the node shared with Home Assistant}
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 3
-
   netvue-bridge:
     image: ${NETVUE_BRIDGE_IMAGE:-ghcr.io/mtx26/netvue-bridge-go:latest}
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
     networks: [host]
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        for i in $$(seq 1 60); do
-          if [ -r /recordings ] && [ -w /recordings ] && [ -x /recordings ] &&
-             [ -r /recordings-protected ] && [ -w /recordings-protected ] && [ -x /recordings-protected ]; then
-            exec /netvue-bridge "$$@"
-          fi
-          sleep 1
-        done
-        echo "Recording volumes are not accessible; check recordings-init and protected-recordings-init" >&2
-        exit 1
-      - --
     command:
       - serve
       - --source
       - ${NETVUE_SOURCE:?set the host LAN IPv4 address}
       - --listen
       - 127.0.0.1:8765
-    environment:
-      NETVUE_RECORDINGS_DIR: "/recordings"
-      NETVUE_PROTECTED_RECORDINGS_DIR: "/recordings-protected"
-      NETVUE_PROTECTED_MIN_FREE_BYTES: "${NETVUE_PROTECTED_MIN_FREE_BYTES:-1073741824}"
-      NETVUE_PROTECTED_MAX_DURATION: "${NETVUE_PROTECTED_MAX_DURATION:-1h}"
-    volumes:
-      - type: volume
-        source: recordings
-        target: /recordings
-      - type: volume
-        source: recordings-protected
-        target: /recordings-protected
     stop_signal: SIGTERM
     stop_grace_period: 30s
     deploy:
@@ -164,19 +34,66 @@ services:
       rollback_config:
         order: stop-first
 
-  netvue-ai-init:
-    image: ${NETVUE_AI_IMAGE:-ghcr.io/mtx26/netvue-ai:latest}
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [CHOWN, FOWNER]
+  frigate-init:
+    image: ${NETVUE_FRIGATE_IMAGE:-ghcr.io/blakeblackshear/frigate:stable@sha256:8fb6d291e58e6ace8bf597a88090b54a4227f01f52573f3c7aec421e3de9821b}
     networks: [host]
-    entrypoint: ["/bin/sh", "-ec"]
-    command: ["chown 10001:10001 /data && chmod u+rwx /data"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      # Writes a starting configuration once; Frigate's editor changes it afterwards.
+      - |
+        [ -s /config/config.yml ] && exit 0
+        cat > /config/config.yml.tmp <<'YAML'
+        # Starting point written by the Netvue stack; edit it in Frigate.
+        # Ports moved for this host: 8554 is the Netvue bridge, 5000 may be taken.
+        # Only 8971 (TLS and login) and 8555 (WebRTC media) are reachable on the LAN.
+        networking:
+          listen:
+            internal: "127.0.0.1:5005"
+            external: 8971
+        go2rtc:
+          api:
+            listen: "127.0.0.1:1984"
+          rtsp:
+            listen: "127.0.0.1:8564"
+          webrtc:
+            listen: ":8555"
+        mqtt:
+          enabled: false
+        detectors:
+          ov:
+            type: openvino
+            device: CPU
+        model:
+          width: 300
+          height: 300
+          input_tensor: nhwc
+          input_pixel_format: bgr
+          path: /openvino-model/ssdlite_mobilenet_v2.xml
+          labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+        record:
+          enabled: true
+          continuous:
+            days: 0
+          motion:
+            days: 3
+          alerts:
+            retain:
+              days: 10
+          detections:
+            retain:
+              days: 10
+        snapshots:
+          enabled: true
+          retain:
+            default: 10
+        cameras: {}
+        YAML
+        mv /config/config.yml.tmp /config/config.yml
     volumes:
       - type: volume
-        source: netvue-ai-config
-        target: /data
+        source: frigate-config
+        target: /config
     deploy:
       replicas: 1
       placement:
@@ -186,21 +103,37 @@ services:
         condition: on-failure
         delay: 5s
         max_attempts: 3
-        window: 120s
 
-  netvue-ai:
-    image: ${NETVUE_AI_IMAGE:-ghcr.io/mtx26/netvue-ai:latest}
-    user: "10001:10001"
-    read_only: true
-    cap_drop: [ALL]
+  frigate:
+    image: ${NETVUE_FRIGATE_IMAGE:-ghcr.io/blakeblackshear/frigate:stable@sha256:8fb6d291e58e6ace8bf597a88090b54a4227f01f52573f3c7aec421e3de9821b}
     networks: [host]
-    environment:
-      NETVUE_AI_CONFIG_DIR: "/data"
+    # Never start on Frigate's defaults: they bind 8554, the bridge's port.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for i in $$(seq 1 60); do
+          [ -s /config/config.yml ] && exec /init
+          sleep 1
+        done
+        echo "Frigate configuration missing; check frigate-init" >&2
+        exit 1
     volumes:
       - type: volume
-        source: netvue-ai-config
-        target: /data
-    stop_grace_period: 15s
+        source: frigate-config
+        target: /config
+      - type: volume
+        source: frigate-media
+        target: /media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1073741824
+      - type: tmpfs
+        target: /dev/shm
+        tmpfs:
+          size: 268435456
+    stop_grace_period: 30s
     deploy:
       replicas: 1
       placement:
@@ -208,12 +141,13 @@ services:
           - node.hostname == ${NETVUE_NODE:?set the node shared with Home Assistant}
       resources:
         limits:
-          cpus: "1.50"
-          memory: 768M
+          cpus: "2.00"
+          # About 1.1 GB with one camera, tmpfs caches included; raise it for more cameras.
+          memory: 3G
       restart_policy:
         condition: on-failure
-        delay: 5s
-        max_attempts: 3
+        delay: 10s
+        max_attempts: 5
         window: 120s
 
 networks:
@@ -222,6 +156,5 @@ networks:
     name: host
 
 volumes:
-  recordings:
-  recordings-protected:
-  netvue-ai-config:
+  frigate-config:
+  frigate-media:

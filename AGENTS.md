@@ -5,15 +5,17 @@ Codex. Les fichiers propres à un outil y renvoient au lieu de les répéter.
 
 ## Projet
 
-Passerelle locale Netvue Vigil LAN → H.264/RTSP (MediaMTX) → Home Assistant.
+Passerelle locale Netvue Vigil LAN → serveur RTSP du pont → Home Assistant
+(go2rtc) et Frigate.
 
 - Go : `cmd/netvue-bridge/` (commandes), `internal/netvue/` (protocole et
   médias, simulateur `netvuetest`), `internal/manager/` (sessions
-  multi-caméra, API, WebRTC, enregistrement).
+  multi-caméra, API, TURN, talkback par backchannel RTSP).
 - Python : intégration HA `custom_components/netvue_local/` (carte JS dans
-  `frontend/`) et service IA `ai-service/`.
+  `frontend/`). Détection, enregistrement et relecture : Frigate (stack).
 - Déploiement Docker/Portainer : `deployment/`, `Dockerfile`.
-- `archive/` : ancienne passerelle Python, historique uniquement.
+- `archive/` : code retiré (ancienne passerelle Python, WebRTC du pont, IA
+  et enregistrement maison), historique uniquement.
 - `docs/` : documentation active ; `findings/` : rapports de phase.
 
 Le logiciel doit rester simple et lisible, fiable et performant, économe,
@@ -27,7 +29,7 @@ qualité et fiabilité prioritaires.**
 Ordre de décision : **REUSE → REPLACE → SIMPLIFY → IMPLEMENT**.
 
 1. **Reuse** : réutiliser ce qui existe (code du dépôt, bibliothèque standard,
-   dépendances présentes, capacités natives de Go, HA, MediaMTX, FFmpeg).
+   dépendances présentes, capacités natives de Go, HA, go2rtc, Frigate, FFmpeg).
 2. **Replace** : remplacer une logique maison complexe par une bibliothèque
    spécialisée fiable ou une capacité native lorsque c'est plus simple.
 3. **Simplify** : examiner ce qui peut être supprimé, fusionné ou simplifié

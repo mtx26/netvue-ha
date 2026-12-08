@@ -56,7 +56,7 @@ class MetadataTests(HassTestCase):
         self.assertEqual(device.sw_version, "1.0")
         self.assertIsNone(device.model)
         self.assertEqual(device.identifiers, {(DOMAIN, entry.entry_id)})
-        self.assertEqual(len(self.entity_ids(entry)), 13)
+        self.assertEqual(len(self.entity_ids(entry)), 6)
         attributes = self.state(entry, "sensor", "diagnostic").attributes
         self.assertEqual(attributes["wifi_ssid"], METADATA["wifi_ssid"])
         self.assertEqual(attributes["wifi_signal_level"], 37)
@@ -84,8 +84,7 @@ class MetadataTests(HassTestCase):
                             "connection_port"):
                     self.assertNotIn(key, attributes)
                 self.assertEqual(self.entity_ids(entry), ids)
-                self.assertEqual(self.state(entry, "sensor", "diagnostic").state,
-                                 "ai_unavailable")
+                self.assertEqual(self.state(entry, "sensor", "diagnostic").state, "healthy")
 
     async def test_refresh_updates_firmware_and_recovers_metadata_without_stream_restart(self):
         # A legacy response first; metadata can appear after the entity is already live.
@@ -94,7 +93,6 @@ class MetadataTests(HassTestCase):
         entity = camera.get_camera_from_entity_id(self.hass, self.entity_id(entry, "camera"))
         stream = await entity.async_create_stream()  # No worker or network started.
         self.assertIsNotNone(stream)
-        provider = entity._netvue_provider
         ids = self.entity_ids(entry)
         device_id = self.device(entry).id
         self.bridge.requests.clear()
@@ -111,7 +109,6 @@ class MetadataTests(HassTestCase):
                 self.assertEqual(self.device(entry).sw_version, firmware)
                 self.assertEqual(entity.device_info["sw_version"], firmware)
                 self.assertIs(entity.stream, stream)
-                self.assertIs(entity._netvue_provider, provider)
                 self.assertIs(entry.runtime_data, coordinator)
                 self.assertIs(camera.get_camera_from_entity_id(
                     self.hass, self.entity_id(entry, "camera")), entity)
@@ -185,12 +182,19 @@ class MetadataParsingTests(unittest.IsolatedAsyncioTestCase):
         response.json.return_value["health"] = {
             "state": "reconnecting", "last_frame_at": "2026-01-01T00:00:00Z",
             "reconnection_count": 2, "downtime_seconds": 12.5,
-            "last_error": "Connection error",
+            "last_error": "Connection error", "frame_rate": 0.8,
         }
         session = await _camera_response(response, HOST, STREAM_NAME)
         self.assertEqual(session.health, CameraHealth(
-            "reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error",
+            "reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error", 0.8,
         ))
+        del response.json.return_value["health"]["frame_rate"]
+        session = await _camera_response(response, HOST, STREAM_NAME)
+        self.assertEqual(session.health.frame_rate, 0.0)
+        response.json.return_value["health"]["frame_rate"] = -1
+        with self.assertRaises(BridgeError):
+            await _camera_response(response, HOST, STREAM_NAME)
+        response.json.return_value["health"]["frame_rate"] = 0
         response.json.return_value["health"]["reconnection_count"] = True
         with self.assertRaises(BridgeError):
             await _camera_response(response, HOST, STREAM_NAME)

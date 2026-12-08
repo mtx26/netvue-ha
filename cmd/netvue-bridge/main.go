@@ -122,7 +122,7 @@ func parseCommandFlags(command string, args []string) (commandConfig, error) {
 		flags.StringVar(&config.listenAddress, "listen", "127.0.0.1:8765", "loopback control API address")
 	} else {
 		flags.StringVar(&config.camera, "camera", "", "Netvue camera IPv4 address")
-		flags.StringVar(&config.rtspURL, "rtsp", "", "loopback RTSP publish URL")
+		flags.StringVar(&config.rtspURL, "rtsp", "", "loopback RTSP URL where the bridge serves the stream")
 	}
 	if command == "test" || command == "talk" {
 		flags.DurationVar(&config.duration, "duration", 0, "positive test session duration")

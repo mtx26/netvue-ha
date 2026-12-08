@@ -1,16 +1,12 @@
 """Session status reported by the local Go bridge."""
 
-from collections import Counter
-
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.translation import async_get_translations
 
-from .const import DOMAIN
-from .coordinator import CameraData, NetvueCoordinator, NetvueEntity, NetvueLiveDetectionEntity
+from .coordinator import CameraData, NetvueCoordinator, NetvueEntity
 
 
 _DIAGNOSTIC_OPTIONS = [
@@ -20,7 +16,6 @@ _DIAGNOSTIC_OPTIONS = [
     "connection_unavailable",
     "recovered",
     "stream_unavailable",
-    "ai_unavailable",
     "bridge_unavailable",
     "authentication_failed",
     "connection_failed",
@@ -37,64 +32,10 @@ _DIAGNOSTIC_OPTIONS = [
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    translations = await async_get_translations(hass, hass.config.language, "entity", {DOMAIN})
-    prefix = f"component.{DOMAIN}.entity.sensor.detected_objects.state."
-    labels = {
-        key.removeprefix(prefix): value
-        for key, value in translations.items() if key.startswith(prefix)
-    }
     async_add_entities([
         NetvueSessionSensor(entry, entry.runtime_data),
         NetvueDiagnosticSensor(entry, entry.runtime_data),
-        NetvueRecordingSensor(entry, entry.runtime_data),
-        NetvueDetectedObjectsSensor(entry, entry.runtime_data, labels),
     ])
-
-
-class NetvueDetectedObjectsSensor(NetvueLiveDetectionEntity, SensorEntity):
-    _attr_has_entity_name = True
-    _attr_translation_key = "detected_objects"
-    _attr_icon = "mdi:shape"
-    _unrecorded_attributes = frozenset({"detections"})
-
-    def __init__(
-        self, entry: ConfigEntry, coordinator: NetvueCoordinator, labels: dict[str, str]
-    ) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_detected_objects"
-        self._labels = labels
-
-    @property
-    def available(self) -> bool:
-        return super().available and self.coordinator.data is not None
-
-    @property
-    def native_value(self) -> str | None:
-        detection = self.coordinator.data
-        if detection is None:
-            return None
-        if not detection.enabled:
-            return self._labels["disabled"]
-        if detection.state != "detecting":
-            return self._labels.get(detection.state, detection.state)
-        categories = Counter(
-            item.get("category") for item in detection.detections
-            if isinstance(item.get("category"), str)
-        )
-        if not detection.detections:
-            return self._labels["none"]
-        labels = []
-        for category, count in categories.items():
-            label = self._labels.get(category, self._labels["unknown"])
-            labels.append(f"{label} ×{count}" if count > 1 else label)
-        return ", ".join(labels) or self._labels["unknown"]
-
-    @property
-    def extra_state_attributes(self) -> dict[str, object]:
-        detection = self.coordinator.data
-        if detection is None:
-            return {}
-        return {"detections": detection.detections, "enabled": detection.enabled}
 
 
 class NetvueSessionSensor(NetvueEntity, SensorEntity):
@@ -163,6 +104,7 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
                     "last_frame_at": health.last_frame_at,
                     "reconnection_count": health.reconnection_count,
                     "downtime_seconds": health.downtime_seconds,
+                    "frame_rate": health.frame_rate,
                     "last_error": health.last_error,
                 })
             if data.session.connection_port is not None:
@@ -178,8 +120,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
             attributes["details"] = data.manager_error
         elif data.session and data.session.error:
             attributes["details"] = data.session.error
-        elif data.ai_error:
-            attributes["details"] = data.ai_error
         return attributes
 
 
@@ -216,48 +156,5 @@ def _diagnostic_state(data: CameraData) -> str:
             return "connection_unavailable"
     if not data.rtsp_available:
         return "stream_unavailable"
-    if data.ai_error:
-        return "ai_unavailable"
     return "healthy"
 
-
-class NetvueRecordingSensor(NetvueEntity, SensorEntity):
-    _attr_has_entity_name = True
-    _attr_translation_key = "recording"
-    _attr_device_class = SensorDeviceClass.ENUM
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_options = ["inactive", "manual", "continuous"]
-
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_recording"
-
-    @property
-    def available(self) -> bool:
-        data = self.coordinator.data
-        return super().available and data is not None and data.recording is not None
-
-    @property
-    def native_value(self) -> str:
-        data = self.coordinator.data
-        if not data or not data.recording:
-            return "inactive"
-        if data.recording.manual:
-            return "manual"
-        if data.recording.continuous:
-            return "continuous"
-        return "inactive"
-
-    @property
-    def extra_state_attributes(self) -> dict[str, object]:
-        data = self.coordinator.data
-        if not data or not data.recording:
-            return {}
-        return {
-            "netvue_entry_id": self.coordinator._entry.entry_id,
-            "netvue_host": self.coordinator.camera.host,
-            "active": data.recording.active,
-            "manual": data.recording.manual,
-            "continuous": data.recording.continuous,
-            "error": data.recording.error,
-        }

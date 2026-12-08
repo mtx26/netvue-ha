@@ -1,52 +1,4 @@
 {
-  "triggers": {
-    "object_entered": {
-      "name": "Un objet entre dans une zone",
-      "description": "Se déclenche quand un objet du type choisi entre dans la zone.",
-      "fields": {
-        "entity_id": {
-          "name": "Zone de la caméra"
-        },
-        "category": {
-          "name": "Types d’objets"
-        },
-        "duration": {
-          "name": "Durée minimale",
-          "description": "Saisissez 0 pour déclencher dès l’entrée dans la zone."
-        }
-      }
-    }
-  },
-  "conditions": {
-    "object_present": {
-      "name": "Un objet est présent dans une zone",
-      "description": "Vérifie si un objet du type choisi est actuellement détecté dans la zone.",
-      "fields": {
-        "entity_id": {
-          "name": "Zone de la caméra"
-        },
-        "category": {
-          "name": "Types d’objets"
-        }
-      }
-    }
-  },
-  "selector": {
-    "object_category": {
-      "options": {
-        "all": "Tous les objets",
-        "person": "Personne",
-        "car": "Voiture",
-        "bicycle": "Vélo",
-        "motorcycle": "Moto",
-        "bus": "Bus",
-        "truck": "Camion",
-        "cat": "Chat",
-        "dog": "Chien",
-        "bird": "Oiseau"
-      }
-    }
-  },
   "config": {
     "step": {
       "user": {
@@ -59,12 +11,7 @@
         "description": "Indiquez le nom affiché et l'adresse IPv4. L'intégration crée un flux unique et demande au pont de le démarrer.",
         "data": {
           "name": "Nom affiché",
-          "host": "Adresse IPv4 de la caméra",
-          "ai_enabled": "Détection IA activée",
-          "ai_confidence": "Confiance minimale",
-          "ai_fps": "Images analysées par seconde",
-          "ai_confirmation_frames": "Images de confirmation",
-          "ai_zones": "Zones JSON normalisées"
+          "host": "Adresse IPv4 de la caméra"
         }
       },
       "discovery": {
@@ -78,12 +25,7 @@
         "data": {
           "name": "Nom affiché",
           "host": "Caméra découverte",
-          "manual": "Saisir une adresse manuellement",
-          "ai_enabled": "Détection IA activée",
-          "ai_confidence": "Confiance minimale",
-          "ai_fps": "Images analysées par seconde",
-          "ai_confirmation_frames": "Images de confirmation",
-          "ai_zones": "Zones JSON normalisées"
+          "manual": "Saisir une adresse manuellement"
         }
       }
     },
@@ -105,9 +47,6 @@
         "description": "Choisissez la page de réglages à ouvrir.",
         "menu_options": {
           "camera": "Caméra (adresse IP)",
-          "detection": "Détection IA",
-          "zones": "Zones de détection",
-          "player": "Lecteur et annotations",
           "global_settings": "Paramètres globaux (toutes les caméras)"
         }
       },
@@ -118,38 +57,10 @@
           "host": "Adresse IPv4 de la caméra"
         }
       },
-      "detection": {
-        "title": "Détection IA",
-        "description": "Réglages de l'analyse d'images de cette caméra.",
-        "data": {
-          "ai_enabled": "Détection IA activée",
-          "ai_confidence": "Confiance minimale",
-          "ai_fps": "Images analysées par seconde",
-          "ai_confirmation_frames": "Images de confirmation"
-        }
-      },
-      "zones": {
-        "title": "Zones de détection",
-        "description": "[Ouvrir l’éditeur graphique des zones]({zones_url}) pour dessiner la zone sur l'image de la caméra. Le champ ci-dessous permet une saisie JSON avancée (coordonnées entre 0 et 1).",
-        "data": {
-          "ai_zones": "Zones JSON normalisées"
-        }
-      },
-      "player": {
-        "title": "Lecteur et annotations",
-        "description": "Affichage par défaut des cadres de détection.",
-        "data": {
-          "overlay_live": "Annotations du direct par défaut",
-          "overlay_replay": "Annotations du replay par défaut",
-          "overlay_export": "Annotations des exports par défaut"
-        }
-      },
       "global_settings": {
         "title": "Paramètres globaux",
-        "description": "Ces paramètres s’appliquent à toutes les caméras. Stockage : 0 = illimité. Jeton TURN enregistré : {turn_token_status}. Laissez le jeton vide pour le conserver ; effacez-le uniquement avec TURN désactivé.",
+        "description": "Ces paramètres s’appliquent à toutes les caméras. Jeton TURN enregistré : {turn_token_status}. Laissez le jeton vide pour le conserver ; effacez-le uniquement avec TURN désactivé.",
         "data": {
-          "retention_days": "Conservation des enregistrements (jours)",
-          "storage_limit_gb": "Limite de stockage (Gio)",
           "turn_enabled": "Relais TURN activé",
           "turn_key_id": "Identifiant de clé TURN",
           "turn_api_token": "Nouveau jeton API TURN (secret)",
@@ -159,10 +70,9 @@
     },
     "error": {
       "invalid_input": "Adresse IPv4 invalide.",
-      "invalid_ai_zones": "Les zones doivent être un objet JSON valide avec les coordonnées normalisées entre 0 et 1.",
       "already_configured": "Cette caméra est déjà configurée.",
       "bridge_unavailable": "Le pont Netvue est indisponible ; réessayez l'enregistrement des options.",
-      "invalid_global_settings": "Vérifiez la conservation et le stockage. TURN activé nécessite une clé et un jeton ; désactivez TURN avant d'effacer son jeton."
+      "invalid_global_settings": "TURN activé nécessite une clé et un jeton ; désactivez TURN avant d'effacer son jeton."
     },
     "abort": {
       "already_configured": "Cette caméra est déjà configurée."
@@ -171,32 +81,9 @@
   "entity": {
     "binary_sensor": {
       "rtsp_available": {"name": "Flux RTSP H.264 disponible"},
-      "camera_unavailable": {"name": "Caméra indisponible"},
-      "ai_detection": {"name": "Détection IA"}
+      "camera_unavailable": {"name": "Caméra indisponible"}
     },
     "sensor": {
-      "detected_objects": {
-        "name": "Objets détectés",
-        "state": {
-          "none": "Aucun objet détecté",
-          "disabled": "IA désactivée",
-          "starting": "Démarrage de l'IA",
-          "reconnecting": "Reconnexion du flux",
-          "inference_error": "Erreur de détection IA",
-          "stream_unavailable": "Flux indisponible",
-          "not_configured": "IA non configurée",
-          "unknown": "Objet non identifié",
-          "person": "Personne",
-          "bird": "Oiseau",
-          "cat": "Chat",
-          "dog": "Chien",
-          "car": "Voiture",
-          "bus": "Bus",
-          "truck": "Camion",
-          "bicycle": "Vélo",
-          "motorcycle": "Moto"
-        }
-      },
       "session": {
         "name": "État de la session",
         "state": {
@@ -215,7 +102,6 @@
           "connection_unavailable": "Caméra indisponible, nouvelles tentatives en cours",
           "recovered": "Flux vidéo rétabli",
           "stream_unavailable": "Flux vidéo indisponible",
-          "ai_unavailable": "Service IA indisponible",
           "bridge_unavailable": "Gestionnaire Netvue indisponible",
           "authentication_failed": "Authentification refusée",
           "connection_failed": "Connexion à la caméra impossible",
@@ -227,24 +113,10 @@
           "session_failed": "Échec de la session",
           "session_unknown": "État de session inconnu"
         }
-      },
-      "recording": {
-        "name": "Enregistrement",
-        "state": {
-          "inactive": "Inactif",
-          "manual": "Manuel",
-          "continuous": "Continu"
-        }
       }
     },
     "button": {
-      "restart_session": {"name": "Redémarrer la session"},
-      "start_recording": {"name": "Démarrer l'enregistrement"},
-      "stop_recording": {"name": "Arrêter l'enregistrement"}
-    },
-    "switch": {
-      "continuous_recording": {"name": "Enregistrement continu"},
-      "ai_detection_enabled": {"name": "Détection IA"}
+      "restart_session": {"name": "Redémarrer la session"}
     }
   }
 }

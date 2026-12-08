@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -24,24 +23,14 @@ func TestSessionDiscoveryCallbackReceivesMetadataBeforeAuthentication(t *testing
 		WiFiSignalLevel: &signal,
 		RejectLogins:    1,
 	})
-	rtspListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = rtspListener.Close() })
+	server, _ := startTestRTSPServer(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	t.Cleanup(cancel)
 	var discovered DiscoveryResult
-	err = runSessionWithLiveTalkAndDiscovery(
-		ctx,
-		"127.0.0.1",
-		camera.Host(),
-		fmt.Sprintf("rtsp://%s/metadata", rtspListener.Addr()),
-		0,
-		nil,
-		nil,
-		func(result DiscoveryResult) { discovered = result },
+	err := runSessionWithCachedCamera(
+		ctx, "127.0.0.1", camera.Host(), RTSPOutput{Server: server, Path: "/metadata"}, 0, nil, nil,
+		func(result DiscoveryResult) { discovered = result }, nil, nil, QualityAuto, false,
 	)
 	if !errors.Is(err, ErrAuthenticationRejected) {
 		t.Fatalf("session error = %v, want simulated authentication rejection", err)
@@ -119,11 +108,11 @@ func TestLiveRequestCanSelectAudioAndVideo(t *testing.T) {
 		}
 		result <- channels
 	}()
-	if err := sendLiveRequestChannels(context.Background(), client, true); err != nil {
+	if err := sendLiveRequestChannels(context.Background(), client, true, QualityHD); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-result; len(got) != 2 || got[0][0] != 1 || got[1][0] != 2 {
-		t.Fatalf("selected channels = %v, want video and audio", got)
+	if got := <-result; len(got) != 2 || got[0][0] != 1 || got[0][1] != QualityHD || got[1][0] != 2 || got[1][1] != 0 {
+		t.Fatalf("selected channels = %v, want HD video and audio", got)
 	}
 }
 
@@ -472,15 +461,12 @@ func TestReceiveLiveFallsBackToVideoWhenAudioSelectionIsRejected(t *testing.T) {
 
 func TestReceiveLiveRejectsMediaBeforeConfirmation(t *testing.T) {
 	client, server := testPipe(t)
-	publisher, err := newVideoPublisher(context.Background(), "rtsp://127.0.0.1:8554/netvue")
-	if err != nil {
-		t.Fatal(err)
-	}
+	publisher := newVideoPublisher(RTSPOutput{})
 	defer publisher.Close()
 	go func() {
 		_ = writeFull(server, makePacket(6, 0, []byte{0x10, 0, 0, 0, 0, 0x67}))
 	}()
-	err = receiveLive(contextWithTimeout(t), client, publisher)
+	err := receiveLive(contextWithTimeout(t), client, publisher)
 	if err == nil || !errors.Is(err, ErrProtocol) {
 		t.Fatalf("expected media-before-confirmation error, got %v", err)
 	}
@@ -535,10 +521,7 @@ func TestReceiveLiveDiagnostics(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			client, server := testPipe(t)
-			publisher, err := newVideoPublisher(context.Background(), "rtsp://127.0.0.1:8554/netvue")
-			if err != nil {
-				t.Fatal(err)
-			}
+			publisher := newVideoPublisher(RTSPOutput{})
 			defer publisher.Close()
 			go func() {
 				for _, packet := range test.packets {
@@ -550,7 +533,7 @@ func TestReceiveLiveDiagnostics(t *testing.T) {
 					_ = server.Close()
 				}
 			}()
-			err = receiveLive(contextWithTimeout(t), client, publisher)
+			err := receiveLive(contextWithTimeout(t), client, publisher)
 			if !errors.Is(err, test.wantError) {
 				t.Fatalf("error = %v, want %v", err, test.wantError)
 			}
@@ -1131,8 +1114,6 @@ func (publisher *generationTestPublisher) Push(accessUnit []byte, _ uint32) erro
 	}
 	return nil
 }
-
-func (publisher *generationTestPublisher) SetStartupDeadline(time.Time) {}
 
 func (publisher *generationTestPublisher) PublishedFrames() uint64 {
 	return publisher.total

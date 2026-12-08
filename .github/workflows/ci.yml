@@ -11,7 +11,6 @@ permissions:
 
 env:
   HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.2@sha256:493a07e8f6530fc640223f4a0a5248f20a61ca2f718bb1d31efbf08a2c5ea28f
-  MEDIAMTX_IMAGE: bluenviron/mediamtx:1.21.4@sha256:c730bccdbc8739f8f0c13cefe9bea8b61926f599b88fa4d0d229baa91846c7bc
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -82,7 +81,7 @@ jobs:
           pip install ruff==0.14.6
           ruff check --select E4,E7,E9,F --target-version py313 \
             custom_components/netvue_local tests scripts
-      - run: python -m pytest tests/ha tests/test_home_assistant_integration.py tests/test_home_assistant_webrtc.py tests/test_ha_go_e2e_synthetic.py -q
+      - run: python -m pytest tests/ha tests/test_home_assistant_integration.py tests/test_home_assistant_webrtc.py tests/test_ha_go_e2e_synthetic.py tests/test_portainer_config.py -q
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "24"
@@ -114,12 +113,6 @@ jobs:
           go test -c -o bin/netvue.test ./internal/netvue
           go test -c -o bin/netvue-e2e.test ./tests/e2e
           go build -trimpath -buildvcs=false -o bin/netvue-sim ./tests/simulator/netvue-sim
-      - name: Extract pinned MediaMTX
-        run: |
-          set -euo pipefail
-          container="$(docker create "$MEDIAMTX_IMAGE")"
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          docker cp "$container:/mediamtx" bin/mediamtx
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: integration-bin
@@ -128,7 +121,7 @@ jobs:
           if-no-files-found: error
 
   integration:
-    name: Integration (MediaMTX, FFmpeg, WebRTC, audio, E2E)
+    name: Integration (RTSP, FFmpeg, backchannel, audio, E2E)
     needs: [build, change_scope]
     if: needs.change_scope.outputs.run_heavy == 'true'
     runs-on: ubuntu-latest
@@ -144,7 +137,6 @@ jobs:
       - name: Prepare binaries and pinned HA image
         run: |
           chmod +x bin/*
-          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
           docker pull "$HA_IMAGE"
 
       - name: Go integration tests (no skips allowed)
@@ -153,10 +145,8 @@ jobs:
           for bin in netvue-manager.test netvue.test netvue-e2e.test; do
             docker run --rm --network none \
               --mount "type=bind,source=$GITHUB_WORKSPACE/bin,target=/ci,readonly" \
-              --mount "type=bind,source=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf,target=/usr/share/fonts/netvue/DejaVuSans.ttf,readonly" \
               --env NETVUE_REQUIRE_INTEGRATION=1 \
               --env NETVUE_TEST_GO_BRIDGE=/ci/netvue-bridge \
-              --env NETVUE_TEST_MEDIAMTX=/ci/mediamtx \
               --env NETVUE_TEST_FFMPEG=/usr/bin/ffmpeg \
               --env NETVUE_TEST_FFMPEG_FULL=/usr/bin/ffmpeg \
               --env NETVUE_TEST_FFPROBE=/usr/bin/ffprobe \
@@ -167,21 +157,6 @@ jobs:
               exit 1
             fi
           done
-
-      - name: MediaMTX runtime listener isolation
-        run: |
-          set -euo pipefail
-          docker run --rm --network none \
-            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/bin/mediamtx,target=/mediamtx,readonly" \
-            --workdir /workspace --env NETVUE_TEST_MEDIAMTX=/mediamtx \
-            --entrypoint python "$HA_IMAGE" \
-            -B -m unittest discover -s tests -p test_portainer_config.py -v \
-            2>&1 | tee "$RUNNER_TEMP/portainer.log"
-          if grep -E -- '\.\.\. skipped' "$RUNNER_TEMP/portainer.log"; then
-            echo "skipped tests are not allowed in the integration job" >&2
-            exit 1
-          fi
 
       - name: Home Assistant, Go bridge and synthetic LAN end-to-end
         run: |
@@ -230,8 +205,6 @@ jobs:
             --volume "$GITHUB_WORKSPACE/bin:/integration:ro" \
             --workdir /workspace --env PYTHONPATH=/workspace \
             --env NETVUE_TEST_COMPONENT=/workspace/custom_components/netvue_local \
-            --env NETVUE_TEST_MEDIAMTX=/integration/mediamtx \
-            --env NETVUE_TEST_MEDIAMTX_CONFIG=/workspace/deployment/mediamtx.yml \
             --env NETVUE_TEST_GO_BRIDGE=/integration/netvue-bridge \
             --env NETVUE_TEST_CAMERA_HOST="$camera_ip" \
             --env NETVUE_TEST_CAMERA_2_HOST="$camera2_ip" \
@@ -330,41 +303,3 @@ jobs:
             !custom_components/netvue_local/**/__pycache__/**
             !custom_components/netvue_local/**/*.pyc
           if-no-files-found: error
-
-  publish_ai:
-    name: Publish AI image (main only)
-    needs: [go, ha, integration, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Log in to GitHub Container Registry
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io \
-            --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and publish AI image
-        env:
-          IMAGE: ghcr.io/mtx26/netvue-ai
-        run: |
-          set -euo pipefail
-          metadata_file="$(mktemp)"
-          trap 'rm -f "$metadata_file"' EXIT
-          docker buildx build \
-            --platform linux/amd64 \
-            --file ai-service/Dockerfile \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "$IMAGE:sha-$GITHUB_SHA" \
-            --tag "$IMAGE:latest" \
-            --metadata-file "$metadata_file" \
-            --push ai-service
-
-          digest="$(jq -er '."containerimage.digest"' "$metadata_file")"
-          echo "Published \`$IMAGE@$digest\` from commit \`$GITHUB_SHA\`." \
-            >> "$GITHUB_STEP_SUMMARY"

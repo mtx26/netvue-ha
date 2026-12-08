@@ -2,7 +2,6 @@ package netvue
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -11,16 +10,13 @@ import (
 	"net"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
-	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
-	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
 
@@ -34,7 +30,6 @@ const (
 	maxCodedH264Height = maxH264Height + 16
 	maxCodedH264Pixels = maxCodedH264Width * maxCodedH264Height
 	maxTimestampGap    = 10_000
-	rtspTimeout        = 3 * time.Second
 )
 
 var (
@@ -68,10 +63,8 @@ func (clock *timestampClock) update(value uint32) uint32 {
 }
 
 type videoPublisher struct {
-	ctx                 context.Context
-	url                 string
-	client              *gortsplib.Client
-	stopContext         func() bool
+	output              RTSPOutput
+	stream              *gortsplib.ServerStream
 	media               *description.Media
 	encoder             *rtph264.Encoder
 	audioMedia          *description.Media
@@ -83,7 +76,6 @@ type videoPublisher struct {
 	videoElapsedMSStart int64
 	nextAudioSample     int64
 	hasAudioTimestamp   bool
-	startDeadline       time.Time
 	sps                 []byte
 	pps                 []byte
 	clock               timestampClock
@@ -104,14 +96,8 @@ type h264AccessUnitInfo struct {
 	pps               []byte
 }
 
-func newVideoPublisher(ctx context.Context, outputURL string) (*videoPublisher, error) {
-	if err := validateLocalRTSPURL(outputURL); err != nil {
-		return nil, err
-	}
-	if err := contextError(ctx); err != nil {
-		return nil, err
-	}
-	return &videoPublisher{ctx: ctx, url: outputURL}, nil
+func newVideoPublisher(output RTSPOutput) *videoPublisher {
+	return &videoPublisher{output: output}
 }
 
 func inspectH264AccessUnit(
@@ -241,6 +227,13 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 	}
 	if info.hasIDR {
 		annexB = prependParameters(annexB, publisher.sps, publisher.pps)
+		if publisher.waitingIDR {
+			// Readers that connect later describe the new parameter sets.
+			publisher.media.Formats[0].(*format.H264).SafeSetParams(
+				append([]byte(nil), publisher.sps...), append([]byte(nil), publisher.pps...),
+			)
+			publisher.stream.ReloadDesc()
+		}
 		publisher.waitingIDR = false
 	}
 
@@ -251,7 +244,7 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 	rtpTimestamp := publisher.rtpBase + elapsedRTP
 	for _, packet := range packets {
 		packet.Timestamp = rtpTimestamp
-		if err := publisher.client.WritePacketRTP(publisher.media, packet); err != nil {
+		if err := publisher.stream.WritePacketRTP(publisher.media, packet); err != nil {
 			return atStage("RTSP publication", fmt.Errorf("write RTSP RTP packet: %w", err))
 		}
 	}
@@ -283,7 +276,7 @@ func (publisher *videoPublisher) PushAudio(frame audioFrame, parameters *audioPa
 	}
 	publisher.timestampAudioPackets(frame.timestamp, packets)
 	for _, packet := range packets {
-		if err := publisher.client.WritePacketRTP(publisher.audioMedia, packet.packet); err != nil {
+		if err := publisher.stream.WritePacketRTP(publisher.audioMedia, packet.packet); err != nil {
 			return atStage("audio", fmt.Errorf("write RTSP RTP packet: %w", err))
 		}
 	}
@@ -319,10 +312,6 @@ func (publisher *videoPublisher) audioRTPTimestamp(timestamp uint32, durationSam
 	publisher.nextAudioSample = elapsedSamples + int64(durationSamples)
 	publisher.hasAudioTimestamp = true
 	return uint32(audioBase + elapsedSamples)
-}
-
-func (publisher *videoPublisher) SetStartupDeadline(deadline time.Time) {
-	publisher.startDeadline = deadline
 }
 
 func validateH264SPS(sps h264.SPS) error {
@@ -375,24 +364,6 @@ func validateH264SPS(sps h264.SPS) error {
 }
 
 func (publisher *videoPublisher) start() error {
-	if err := contextError(publisher.ctx); err != nil {
-		return err
-	}
-	startCtx := publisher.ctx
-	var cancelStartup context.CancelFunc
-	hasStartupDeadline := !publisher.startDeadline.IsZero()
-	if hasStartupDeadline {
-		startCtx, cancelStartup = context.WithDeadline(publisher.ctx, publisher.startDeadline)
-		defer cancelStartup()
-	}
-	startupContextError := func() error {
-		err := contextError(startCtx)
-		if err != nil && publisher.ctx.Err() == nil &&
-			errors.Is(err, context.DeadlineExceeded) && !publisher.startDeadline.IsZero() {
-			return fmt.Errorf("%w: RTSP setup exceeded video startup deadline: %w", ErrVideoStartup, err)
-		}
-		return err
-	}
 	h264Format := &format.H264{
 		PayloadTyp:        96,
 		SPS:               append([]byte(nil), publisher.sps...),
@@ -429,93 +400,27 @@ func (publisher *videoPublisher) start() error {
 		}
 		medias = append(medias, audioMedia)
 	}
+	if publisher.output.Backchannel != nil && audioMedia != nil {
+		// ONVIF backchannel, offered only to readers that require it, and only
+		// with camera audio: talkback needs the selected audio channel. go2rtc
+		// imposes its codec on the browser: Opus keeps the microphone in Opus.
+		medias = append(medias, &description.Media{
+			Type:          description.MediaTypeAudio,
+			IsBackChannel: true,
+			Formats:       []format.Format{&format.Opus{PayloadTyp: 111, ChannelCount: 2}},
+		})
+	}
 	var initialTimestamp [4]byte
 	if _, err := rand.Read(initialTimestamp[:]); err != nil {
 		return fmt.Errorf("%w: generate RTP timestamp base: %w", ErrVideoFatal, err)
 	}
-	transport := gortsplib.ProtocolTCP
-	client := &gortsplib.Client{
-		ReadTimeout:  rtspTimeout,
-		WriteTimeout: rtspTimeout,
-		Protocol:     &transport,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			dialCtx, cancel := context.WithTimeout(startCtx, rtspTimeout)
-			stop := context.AfterFunc(ctx, cancel)
-			defer func() {
-				stop()
-				cancel()
-			}()
-			return (&net.Dialer{}).DialContext(dialCtx, network, address)
-		},
-	}
-	u, err := base.ParseURL(publisher.url)
+	stream, err := publisher.output.Server.publish(
+		publisher.output.Path, &description.Session{Medias: medias}, publisher.output.Backchannel,
+	)
 	if err != nil {
-		return fmt.Errorf("%w: parse RTSP publication URL: %w", ErrVideoFatal, err)
-	}
-	client.Scheme = u.Scheme
-	client.Host = u.Host
-	if err := client.Start(); err != nil {
-		return fmt.Errorf("%w: start RTSP client: %w", ErrVideoFatal, err)
-	}
-	// Closing the gortsplib client interrupts any request blocked on RTSP I/O.
-	stopOnCancel := context.AfterFunc(publisher.ctx, func() {
-		closeRTSPClient(client)
-	})
-	var stopOnStartupDeadline func() bool
-	if hasStartupDeadline {
-		stopOnStartupDeadline = context.AfterFunc(startCtx, func() {
-			closeRTSPClient(client)
-		})
-	}
-	published := false
-	defer func() {
-		if !published {
-			// Close the socket first so an in-flight RTSP operation cannot stall cleanup.
-			closeRTSPClient(client)
-			stopOnCancel()
-			if stopOnStartupDeadline != nil {
-				stopOnStartupDeadline()
-			}
-		}
-	}()
-	desc := &description.Session{Medias: medias}
-	// Keep each RTSP request interruptible by the session context.
-	response, err := client.Announce(u, desc)
-	if err != nil {
-		if ctxErr := startupContextError(); ctxErr != nil {
-			return ctxErr
-		}
-		return rtspStartupError("announce RTSP publication", response, err)
-	}
-	if err := client.SetupAll(u, desc.Medias); err != nil {
-		if ctxErr := startupContextError(); ctxErr != nil {
-			return ctxErr
-		}
-		return rtspStartupError("set up RTSP publication", nil, err)
-	}
-	response, err = client.Record()
-	if err != nil {
-		if ctxErr := startupContextError(); ctxErr != nil {
-			return ctxErr
-		}
-		return rtspStartupError("start RTSP recording", response, err)
-	}
-	if err := startupContextError(); err != nil {
 		return err
 	}
-	if stopOnStartupDeadline != nil {
-		if !stopOnStartupDeadline() {
-			if err := startupContextError(); err != nil {
-				return err
-			}
-		}
-		cancelStartup()
-	}
-	if err := contextError(publisher.ctx); err != nil {
-		return err
-	}
-	publisher.client = client
-	publisher.stopContext = stopOnCancel
+	publisher.stream = stream
 	publisher.media = media
 	publisher.encoder = encoder
 	publisher.audioMedia = audioMedia
@@ -525,49 +430,14 @@ func (publisher *videoPublisher) start() error {
 	publisher.generation++
 	publisher.started = true
 	publisher.generationPublished = 0
-	publisher.startDeadline = time.Time{}
-	published = true
 	return nil
 }
 
-func closeRTSPClient(client *gortsplib.Client) {
-	if conn := client.NetConn(); conn != nil {
-		_ = conn.Close()
-	}
-	client.Close()
-}
-
-func rtspStartupError(operation string, response *base.Response, err error) error {
-	var status base.StatusCode
-	var statusErr liberrors.ErrClientBadStatusCode
-	if errors.As(err, &statusErr) {
-		status = statusErr.Code
-	} else if response != nil {
-		status = response.StatusCode
-	}
-	if status == base.StatusServiceUnavailable {
-		return fmt.Errorf("%w: %s (RTSP status %d): %w", ErrVideoStartup, operation, status, err)
-	}
-	if status >= base.StatusBadRequest {
-		return fmt.Errorf("%w: %s (RTSP status %d): %w", ErrVideoFatal, operation, status, err)
-	}
-	var networkError net.Error
-	if errors.As(err, &networkError) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %s: %w", ErrVideoStartup, operation, err)
-	}
-	return fmt.Errorf("%w: %s: %w", ErrVideoFatal, operation, err)
-}
-
 func (publisher *videoPublisher) stop() {
-	if publisher.client != nil {
-		publisher.client.Close()
+	if publisher.stream != nil {
+		publisher.output.Server.unpublish(publisher.output.Path, publisher.stream)
 	}
-	if publisher.stopContext != nil {
-		// Keep cancellation able to interrupt Close until the client is stopped.
-		publisher.stopContext()
-		publisher.stopContext = nil
-	}
-	publisher.client = nil
+	publisher.stream = nil
 	publisher.media = nil
 	publisher.encoder = nil
 	publisher.audioMedia = nil

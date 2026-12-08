@@ -36,13 +36,21 @@ plus un an.
 | Première image publiable | 15 s | Fermeture : démarrage vidéo impossible. |
 | Après la première image | 30 s | Fermeture : flux vidéo interrompu. |
 | Changement SPS/PPS | 15 s | Attente de la prochaine IDR. |
+| Images-clés seules (3 IDR sans image P, sur 2 s ou plus) | ~2,5 s | Renvoi du même `Q3` ; après 2 renvois sans image P, fermeture : flux vidéo interrompu. |
 
 La détection porte sur la réception et la publication vidéo, pas sur l'audio.
+Après une congestion, la caméra ne transmet plus que des images-clés
+(~1 par 1,2 s) jusqu'au `Q3` suivant ; ce mode satisfait le délai de 30 s,
+d'où la re-sélection ([phase 72](../findings/phase72-fluidite-congestion.md)).
+Le statut d'une caméra expose la cadence publiée (`health.frame_rate`).
+En mode `serve`, chaque caméra a deux sessions (flux principal et sous-flux
+`_sd`, vidéo seule) ; chacune a ses propres délais et sa propre reconnexion.
+Une erreur définitive du sous-flux n'arrête pas la caméra : il est retenté
+chaque minute.
 Un paquet vidéo exactement répété avec le même PTS n'est pas republié ; un PTS
 invariant pendant 30 s interrompt la session. Une collision ponctuelle ou un
 retour de PTS reste accepté. L'APK tolère 30 s d'inactivité de lecture en LAN,
-mais cela ne démontre pas son watchdog vidéo. Les lecteurs WebRTC (ffmpeg,
-gortsplib) attendent 12 s et peuvent donc se reconnecter avant la caméra.
+mais cela ne démontre pas son watchdog vidéo.
 
 ## Reconnexion
 
@@ -78,16 +86,9 @@ session. La carte HA affiche la reconnexion lorsque le diagnostic est connu.
 La dernière image publiée est échantillonnée au plus une fois par seconde.
 Le compteur compte les sessions récupérables échouées, pas les connexions
 réussies. La durée d'indisponibilité est celle de la coupure en cours ou de
-la dernière coupure, estimée depuis la dernière image observée ; elle n'est
-donc pas une mesure exacte des trous d'enregistrement. Les compteurs sont
+la dernière coupure, estimée depuis la dernière image observée. Les compteurs sont
 réinitialisés au redémarrage manuel de la supervision. La dernière erreur est
 un diagnostic assaini.
-
-La configuration d'enregistrement MediaMTX est réappliquée après une reprise
-vidéo et réessayée après échec avec backoff. Son indicateur actif exige une
-source disponible et une configuration MediaMTX activée ; il ne prouve pas
-que les fichiers ont été écrits. Les trous restent établis à partir des
-segments réellement disponibles.
 
 ## Audio
 
@@ -117,69 +118,33 @@ Les trames sont cadencées selon la fréquence annoncée, sans rattraper les
 écritures lentes par rafale. Le stream talkback est lié à la session active ;
 il ne survit pas à une reconnexion.
 
-## WebRTC
+## Direct et push-to-talk
 
-| Élément | Valeur |
+La vidéo, le son et le micro du direct passent par une seule connexion WebRTC
+servie par le go2rtc intégré à Home Assistant ; ses délais sont ceux de HA et
+de go2rtc. go2rtc relaie le micro au backchannel RTSP du pont.
+
+| Élément (backchannel du pont) | Valeur |
 |---|---:|
-| Préparation RTSP et SDP | 15 s maximum |
-| Établissement ICE après préparation | 15 s |
-| Durée maximale d'un pair | 12 h |
-| Pairs maximum par caméra | 4 |
-| Événements conservés | 128 |
-| Candidats ICE | 128 |
-| Tombstone d'une offre | 10 min |
-| Long-poll événements | 20 s |
+| Ouverture de la parole | premier paquet micro |
+| Fermeture après silence | 1 s sans paquet |
+| Parole continue maximale | 60 s |
+| Locuteurs simultanés par caméra | 1 |
 
-Le pair est actif après l'état Pion `connected`. Une défaillance ICE, un arrêt
-de la caméra, une fermeture ou 12 h ferme immédiatement le pair.
+Après la borne de 60 s ou une erreur, le locuteur reste muet jusqu'à une pause
+de 1 s. Aucune erreur de parole ne coupe la vidéo.
 
-Si le DESCRIBE RTSP retourne 404 ou 503 pendant une republication, le pont
-réessaie toutes les 500 ms dans la même offre, sans dépasser la deadline de
-préparation. Les autres erreurs échouent immédiatement. Chaque lecteur RTSP
-échoué est fermé avant la reprise ; fermer l'offre annule aussi cette attente.
-Une caméra réellement injoignable reste en erreur : attendre plus ne la
-rend pas accessible.
-
-La carte réessaie une négociation récupérable avec un nouvel identifiant :
-1, 2, 4, 8, 16 puis 30 s, avec la même variation aléatoire. Les essais
-continuent au maximum de 30 s tant que la carte est active ; les erreurs
-classées fatales exigent toujours une reprise manuelle.
+La carte réessaie sa connexion avec un nouvel identifiant : 1, 2, 4, 8, 16 puis
+30 s, avec une variation aléatoire. Les essais continuent au maximum de 30 s
+tant que la carte est active ; les erreurs classées fatales (`not_found`,
+`unknown_command`, `unauthorized`) exigent une reprise manuelle. Les erreurs
+WebRTC de HA sont réessayées : go2rtc peut encore démarrer.
 
 Un échec d’envoi de candidat ICE ferme la négociation courante et suit cette
-même classification de reprise ; il n’est plus ignoré. Le watchdog vidéo de
-la carte utilise `totalVideoFrames - droppedVideoFrames` lorsque le navigateur
-expose ces compteurs. Sans ces compteurs, il retombe sur `currentTime`, qui
-peut aussi avancer pendant que seul l’audio progresse.
-
-### Audio caméra vers navigateur
-
-Transcodage AAC vers Opus, avec reprise après échec rapide :
-
-```text
-1 s -> 2 s -> 4 s
-```
-
-- Trois reprises maximum.
-- Reprise remise à zéro après 30 s de fonctionnement stable.
-- Après l'échec maximal, l'audio est désactivé sans fermer la vidéo.
-
-### Push-to-talk
-
-Le navigateur utilise le canal `netvue-ptt` et ne renégocie pas le peer.
-
-1. `start` coupe l'audio caméra vers le navigateur.
-2. Le pont envoie la direction `P=[3]`.
-3. Les paquets RTP microphone deviennent des trames AAC-LC/ADTS.
-4. `keepalive` renouvelle la deadline toutes les 2 s.
-5. `stop`, keepalive perdu ou durée maximale ferme le segment.
-6. Le pont restaure `P=[1]` et revient à l'écoute.
-
-Limites :
-
-- 32 paquets RTP en file locale par appui.
-- 256 octets maximum par message de contrôle.
-- Les identifiants `start` doivent être strictement croissants.
-- Mode half-duplex : pas de `replaceTrack` ni de renégociation.
+même classification de reprise. Le watchdog vidéo de la carte utilise
+`totalVideoFrames - droppedVideoFrames` lorsque le navigateur expose ces
+compteurs ; sinon il retombe sur `currentTime`, qui peut aussi avancer pendant
+que seul l’audio progresse.
 
 ## TURN et HTTP
 
@@ -204,6 +169,6 @@ credentials.
 
 ## Arrêt
 
-L'annulation ferme les sockets Netvue et RTSP, ferme les pairs WebRTC,
-annule les transcodeurs FFmpeg et attend les workers. L'arrêt global possède
+L'annulation ferme les sockets Netvue et le serveur RTSP, arrête la parole en
+cours, annule les conversions FFmpeg et attend les workers. L'arrêt global possède
 une deadline de 20 s.

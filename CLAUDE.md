@@ -51,5 +51,5 @@ ce qui est propre à Claude Code.
 - gopls charge le workspace en ~100 s : le premier appel LSP d'une session
   peut expirer (60 s) ; le relancer une fois.
 - `-race` fonctionne (CGO avec le gcc MSYS2). Les tests d'intégration
-  FFmpeg/MediaMTX échouent sous Windows même machine au repos (constaté le
+  FFmpeg échouent sous Windows même machine au repos (constaté le
   30/11) : ils ne font foi qu'en CI Linux.

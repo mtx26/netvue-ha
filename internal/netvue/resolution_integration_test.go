@@ -19,8 +19,7 @@ import (
 	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
 
-func TestMediaMTXContinuousReaderResolutionChange(t *testing.T) {
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
+func TestContinuousReaderResolutionChange(t *testing.T) {
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
 	dir := t.TempDir()
 	small := multiCameraFrames(t, ffmpeg, filepath.Join(dir, "small.ts"), "red", "160x90")
@@ -42,14 +41,11 @@ func TestMediaMTXContinuousReaderResolutionChange(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	port := startMediaMTX(t, mediamtx, filepath.Join(dir, "mediamtx.yml"))
-	url := fmt.Sprintf("rtsp://127.0.0.1:%d/change", port)
+	server, address := startTestRTSPServer(t)
+	url := address + "/change"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	publisher, err := newVideoPublisher(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/change"})
 	defer publisher.Close()
 	params := &audioParameters{sampleRate: adts[0].SampleRate, channels: adts[0].ChannelCount}
 	if err := publisher.PushAudio(audioFrame{payload: audioFrames[0]}, params); err != nil {

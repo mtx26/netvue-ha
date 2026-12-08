@@ -93,6 +93,7 @@ type Snapshot struct {
 	AudioFrames   int
 	TalkFrames    int
 	Directions    []int // every Q=5 direction received, in order
+	Qualities     []int // video quality level of every LIVE request, in order
 	ProtocolError []string
 	LastFault     map[string]string // stage -> last fault applied
 }
@@ -116,6 +117,8 @@ type Camera struct {
 	pending       map[string]string
 	video         []Frame
 	videoVer      int
+	degraded      string
+	degradeSticky bool
 	talk          []TalkFrame
 	dropDiscovery atomic.Bool
 }
@@ -227,6 +230,7 @@ func (c *Camera) State() Snapshot {
 	defer c.mu.Unlock()
 	s := c.snapshot
 	s.Directions = append([]int(nil), s.Directions...)
+	s.Qualities = append([]int(nil), s.Qualities...)
 	s.ProtocolError = append([]string(nil), s.ProtocolError...)
 	s.LastFault = map[string]string{}
 	for k, v := range c.snapshot.LastFault {
@@ -320,6 +324,19 @@ func (c *Camera) SetVideo(frames []Frame) {
 	c.mu.Lock()
 	c.video = frames
 	c.videoVer++
+	c.mu.Unlock()
+}
+
+// Degrade imitates a camera after Wi-Fi congestion (phase 71) on every LIVE
+// session: "keyframes" sends only key frames, "no-video" replaces video with a
+// burst of Q15 heartbeats and "" is normal. The next LIVE request restores
+// normal video unless sticky, which models a re-selection without effect.
+func (c *Camera) Degrade(mode string, sticky bool) {
+	if mode != "" && mode != "keyframes" && mode != "no-video" {
+		panic("netvuetest: unknown degraded mode " + mode)
+	}
+	c.mu.Lock()
+	c.degraded, c.degradeSticky = mode, sticky
 	c.mu.Unlock()
 }
 
@@ -576,6 +593,9 @@ func (c *Camera) live(ctx context.Context, s *session, u unit) bool {
 	wantAudio := false
 	for _, channel := range channels {
 		wantAudio = wantAudio || (len(channel) > 0 && channel[0] == 2)
+		if len(channel) == 2 && channel[0] == 1 {
+			c.update(func(sn *Snapshot) { sn.Qualities = append(sn.Qualities, channel[1]) })
+		}
 	}
 	switch c.takeFault("live") {
 	case "":
@@ -597,6 +617,11 @@ func (c *Camera) live(ctx context.Context, s *session, u unit) bool {
 		selected = append(selected, []any{2, 1, 2, []int{c.opts.AudioRate, 1, c.opts.AudioChannels}})
 	}
 	s.audio.Store(wantAudio)
+	c.mu.Lock()
+	if !c.degradeSticky {
+		c.degraded = ""
+	}
+	c.mu.Unlock()
 	if err := s.write(Command(map[string]any{"A": 3, "V": 2, "C": 0, "P": selected})); err != nil {
 		return false
 	}
@@ -655,7 +680,7 @@ func (c *Camera) pump(ctx context.Context, s *session) {
 	lastVersion := -1
 	sendVideo := func() bool {
 		c.mu.Lock()
-		frames, version := c.video, c.videoVer
+		frames, version, degraded := c.video, c.videoVer, c.degraded
 		c.mu.Unlock()
 		if version != lastVersion {
 			lastVersion, videoIndex = version, 0
@@ -671,6 +696,20 @@ func (c *Camera) pump(ctx context.Context, s *session) {
 		case "stall":
 			<-ctx.Done()
 			return false
+		}
+		if degraded == "no-video" || (degraded == "keyframes" && !frame.Key) {
+			videoIndex++
+			videoPTS += videoStep
+			if degraded != "no-video" {
+				return true
+			}
+			// About 50 Q15 per second at the default 100 ms cadence (phase 71).
+			for range 5 {
+				if s.write(Command(map[string]any{"Q": 15, "V": 1, "C": 0})) != nil {
+					return false
+				}
+			}
+			return true
 		}
 		header := byte(0x10)
 		if frame.Key {

@@ -1,13 +1,11 @@
 // Home Assistant WebRTC signalling (camera/webrtc/*), the same commands as HA's native player.
 
-// WebSocket errors that a new attempt cannot fix.
+// WebSocket errors that a new attempt cannot fix. HA's WebRTC errors
+// (webrtc_offer_failed, webrtc_get_client_config_failed) are retried: go2rtc may still be starting.
 const FATAL_CODES = new Set([
   "not_found",
   "unknown_command",
   "unauthorized",
-  "webrtc_offer_failed",
-  "webrtc_get_client_config_failed",
-  "netvue_webrtc_busy",
 ]);
 
 export function describeError(err) {

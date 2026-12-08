@@ -41,15 +41,7 @@ class FakeBridge:
         self.requests: list[tuple[str, str]] = []
         self.status_override: int | None = None
         self.turn_response: dict | None = None
-        self.settings: dict = {"recording_retention": "168h", "recording_limit_bytes": 0}
-        self.webrtc_config: dict = {"enabled": False, "key_id": "", "token_configured": False}
-        self.recordings: dict[str, list[dict]] = {}
-        self.protected: list[dict] = []
-        self.recording_content = b"synthetic-video"
-        self.recording_ranges: list[tuple[str | None, str | None]] = []
-        self.recording_durations: list[str | None] = []
-        self.recording_overlays: list[str | None] = []
-        self.recording_offsets: list[str | None] = []
+        self.restart()
         self.port = _free_port()
         self._runner: web.AppRunner | None = None
 
@@ -62,28 +54,19 @@ class FakeBridge:
         base = "/api/v1/cameras"
         app.router.add_post("/api/v1/discovery", self._discovery)
         app.router.add_get("/api/v1/webrtc/ice", self._ice)
-        app.router.add_route("*", "/api/v1/settings", self._settings)
         app.router.add_route("*", "/api/v1/webrtc/config", self._webrtc_config)
         app.router.add_post(base, self._create)
         app.router.add_get(base + "/{host}", self._get)
         app.router.add_post(base + "/{host}/start", self._start)
         app.router.add_delete(base + "/{host}", self._delete)
-        app.router.add_get(base + "/{host}/recordings", self._recordings)
-        app.router.add_get(base + "/{host}/recordings/{id}/download", self._recording_download)
-        app.router.add_get(base + "/{host}/recordings/{id}/thumbnail", self._recording_thumbnail)
-        app.router.add_get(base + "/{host}/protected", self._protected_list)
-        app.router.add_get("/api/v1/recordings/protected/health", self._protected_health)
-        app.router.add_delete(base + "/{host}/protected/{id}", self._protected_delete)
-        app.router.add_get(base + "/{host}/protected/{id}/download", self._protected_download)
-        app.router.add_get(base + "/{host}/recording", self._recording_mode)
-        app.router.add_post(base + "/{host}/recording/{mode}", self._recording_mode)
-        app.router.add_put(base + "/{host}/recording/continuous", self._recording_mode)
-        session = base + "/{host}/webrtc/{session}"
-        app.router.add_route("*", session, self._webrtc)
-        app.router.add_route("*", session + "/{tail:.*}", self._webrtc)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
+
+    def restart(self) -> None:
+        """Simulate a bridge restart: volatile registry and TURN settings are lost."""
+        self.cameras.clear()
+        self.webrtc_config = {"enabled": False, "key_id": "", "token_configured": False}
 
     async def stop(self) -> None:
         """Make the manager unreachable (connection refused)."""
@@ -107,14 +90,6 @@ class FakeBridge:
             return web.Response(status=204)
         return web.json_response(self.turn_response)
 
-    async def _settings(self, request):
-        if request.method == "GET":
-            return web.json_response(self.settings)
-        if (forced := self._forced(request)) is not None:
-            return forced
-        self.settings.update(await request.json())
-        return web.json_response(self.settings)
-
     async def _webrtc_config(self, request):
         if request.method == "GET":
             return web.json_response({
@@ -123,98 +98,16 @@ class FakeBridge:
             })
         if (forced := self._forced(request)) is not None:
             return forced
-        self.webrtc_config.update(await request.json())
-        if "api_token" in self.webrtc_config:
-            self.webrtc_config["token_configured"] = bool(self.webrtc_config["api_token"])
+        config = {**self.webrtc_config, **await request.json()}
+        if "api_token" in config:
+            config["token_configured"] = bool(config["api_token"])
+        # Like the Go manager: enabled TURN needs a key and a token.
+        if config["enabled"] and not (config["key_id"] and config["token_configured"]):
+            return web.Response(status=400)
+        self.webrtc_config = config
         return web.json_response({
             key: value for key, value in self.webrtc_config.items()
             if key != "api_token"
-        })
-
-    async def _recordings(self, request):
-        if (forced := self._forced(request)) is not None:
-            return forced
-        return web.json_response({"recordings": self.recordings.get(request.match_info["host"], [])})
-
-    async def _protected_list(self, request):
-        return web.json_response({"protected": self.protected})
-
-    async def _protected_health(self, request):
-        return web.json_response({"healthy": True, "free_bytes": 100, "min_free_bytes": 50})
-
-    async def _protected_delete(self, request):
-        recording_id = request.match_info["id"]
-        if not any(item["id"] == recording_id for item in self.protected):
-            return web.json_response({"error": "not found"}, status=404)
-        self.protected = [item for item in self.protected if item["id"] != recording_id]
-        return web.json_response({"status": "deleted"})
-
-    async def _protected_download(self, request):
-        if not any(item["id"] == request.match_info["id"] for item in self.protected):
-            return web.Response(status=404)
-        content = self.recording_content
-        headers = {"Accept-Ranges": "bytes", "ETag": '"protected"'}
-        if request.headers.get("Range"):
-            start = request.http_range.start or 0
-            stop = min(request.http_range.stop or len(content), len(content))
-            if start >= len(content):
-                return web.Response(
-                    status=416, headers={"Content-Range": f"bytes */{len(content)}"}
-                )
-            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{len(content)}"
-            return web.Response(status=206, body=content[start:stop], headers=headers)
-        return web.Response(body=content, headers=headers, content_type="video/mp4")
-
-    async def _recording_download(self, request):
-        if (forced := self._forced(request)) is not None:
-            return forced
-        recordings = self.recordings.get(request.match_info["host"], [])
-        if not any(item["id"] == request.match_info["id"] for item in recordings):
-            return web.Response(status=404)
-        self.recording_ranges.append((request.headers.get("Range"), request.headers.get("If-Range")))
-        self.recording_durations.append(request.query.get("duration"))
-        self.recording_overlays.append(request.query.get("overlay"))
-        headers = {
-            "Content-Disposition": 'attachment; filename="recording.mp4"',
-            "Accept-Ranges": "bytes",
-            "ETag": '"recording"',
-        }
-        if request.headers.get("Range") and request.headers.get("If-Range", '"recording"') == '"recording"':
-            start = request.http_range.start or 0
-            stop = min(request.http_range.stop or len(self.recording_content), len(self.recording_content))
-            if start >= len(self.recording_content):
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{len(self.recording_content)}"})
-            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{len(self.recording_content)}"
-            return web.Response(
-                status=206, body=self.recording_content[start:stop],
-                content_type="video/mp4", headers=headers,
-            )
-        return web.Response(
-            body=self.recording_content,
-            content_type="video/mp4",
-            headers=headers,
-        )
-
-    async def _recording_thumbnail(self, request):
-        if (forced := self._forced(request)) is not None:
-            return forced
-        recordings = self.recordings.get(request.match_info["host"], [])
-        if not any(item["id"] == request.match_info["id"] for item in recordings):
-            return web.Response(status=404)
-        self.recording_offsets.append(request.query.get("offset"))
-        return web.Response(body=b"synthetic-jpeg", content_type="image/jpeg")
-
-    async def _recording_mode(self, request):
-        if request.method == "GET" and self.status_override is None:
-            return web.Response(status=404)
-        if (forced := self._forced(request)) is not None:
-            return forced
-        continuous = request.method == "PUT"
-        enabled = (await request.json())["enabled"] if continuous else request.match_info["mode"] == "start"
-        return web.json_response({
-            "manual": enabled and not continuous,
-            "continuous": enabled and continuous,
-            "active": enabled,
         })
 
     async def _create(self, request):
@@ -241,14 +134,6 @@ class FakeBridge:
         camera.update(state="supervising")
         camera.pop("error", None)
         return web.json_response(camera, status=202)
-
-    async def _webrtc(self, request):
-        """Signalling endpoints: accept everything, never produce media events."""
-        self.requests.append((request.method, request.path))
-        if request.method == "GET":
-            await asyncio.sleep(0.1)
-            return web.json_response({"events": []})
-        return web.Response(status=201 if request.method == "PUT" else 204)
 
     async def _delete(self, request):
         if (forced := self._forced(request)) is not None:

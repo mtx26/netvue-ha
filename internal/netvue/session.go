@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"time"
 )
 
@@ -15,6 +14,14 @@ const (
 	// lost segment is retransmitted; the Android LAN client tolerates 30 s.
 	videoSilenceTimeout = 30 * time.Second
 	videoStartupTimeout = 15 * time.Second
+)
+
+// LIVE video quality levels (APK ENvMediaQuality). On the tested cameras HD is
+// 1080p and SD 360p; Auto starts in 360p and moves between both (phase 71).
+const (
+	QualityAuto = 0
+	QualityHD   = 1
+	QualitySD   = 3
 )
 
 var (
@@ -30,40 +37,57 @@ func validateSessionDuration(duration time.Duration) error {
 	return nil
 }
 
-// RunSession runs one session; zero disables only the duration limit.
-// Cancellation and stream failures can still end the session.
+// RunSession runs one session and serves its stream at rtspURL; zero
+// disables only the duration limit. Cancellation and stream failures can
+// still end the session.
 func RunSession(ctx context.Context, source, target, rtspURL string, duration time.Duration) error {
 	return runSession(ctx, source, target, rtspURL, duration, nil)
 }
 
 func runSession(ctx context.Context, source, target, rtspURL string, duration time.Duration, talk *talkAudio) error {
-	return runSessionWithLiveTalk(ctx, source, target, rtspURL, duration, talk, nil)
+	if err := validateSessionDuration(duration); err != nil {
+		return err
+	}
+	if _, _, err := validateSessionAddresses(source, target); err != nil {
+		return err
+	}
+	server, path, err := listenRTSPURL(rtspURL)
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	return runSessionWithCachedCamera(
+		ctx, source, target, RTSPOutput{Server: server, Path: path}, duration, talk, nil, nil, nil, nil, QualityAuto, false,
+	)
 }
 
-func runSessionWithLiveTalk(ctx context.Context, source, target, rtspURL string, duration time.Duration, talk *talkAudio, live *LiveTalkback) error {
-	return runSessionWithLiveTalkAndDiscovery(ctx, source, target, rtspURL, duration, talk, live, nil)
-}
-
-func runSessionWithLiveTalkAndDiscovery(
-	ctx context.Context,
-	source, target, rtspURL string,
-	duration time.Duration,
-	talk *talkAudio,
-	live *LiveTalkback,
-	onDiscovery func(DiscoveryResult),
-) error {
-	return runSessionWithCachedCamera(ctx, source, target, rtspURL, duration, talk, live, onDiscovery, nil, nil)
+func validateSessionAddresses(source, target string) (net.IP, net.IP, error) {
+	sourceIP, err := validateLANIPv4(source)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid source address: %w", err)
+	}
+	targetIP, err := validateLANIPv4(target)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid camera address: %w", err)
+	}
+	if sourceIP.Equal(targetIP) {
+		return nil, nil, fmt.Errorf("%w: source and camera addresses must differ", ErrProtocol)
+	}
+	return sourceIP, targetIP, nil
 }
 
 func runSessionWithCachedCamera(
 	ctx context.Context,
-	source, target, rtspURL string,
+	source, target string,
+	output RTSPOutput,
 	duration time.Duration,
 	talk *talkAudio,
 	live *LiveTalkback,
 	onDiscovery func(DiscoveryResult),
 	cached *camera,
 	observe func(SessionEvent),
+	quality int,
+	videoOnly bool,
 ) error {
 	if err := validateSessionDuration(duration); err != nil {
 		return err
@@ -76,22 +100,9 @@ func runSessionWithCachedCamera(
 		sessionCtx, cancel = context.WithTimeoutCause(ctx, duration, errSessionDurationElapsed)
 	}
 	defer cancel()
-	if err := validateLocalRTSPURL(rtspURL); err != nil {
+	sourceIP, targetIP, err := validateSessionAddresses(source, target)
+	if err != nil {
 		return err
-	}
-	sourceIP, err := validateLANIPv4(source)
-	if err != nil {
-		return fmt.Errorf("invalid source address: %w", err)
-	}
-	targetIP, err := validateLANIPv4(target)
-	if err != nil {
-		return fmt.Errorf("invalid camera address: %w", err)
-	}
-	if sourceIP.Equal(targetIP) {
-		return fmt.Errorf("%w: source and camera addresses must differ", ErrProtocol)
-	}
-	if err := checkRTSPListener(sessionCtx, rtspURL); err != nil {
-		return atStage("RTSP preflight", err)
 	}
 
 	conn, device, err := connectCamera(
@@ -104,15 +115,13 @@ func runSessionWithCachedCamera(
 	if err := contextError(sessionCtx); err != nil {
 		return err
 	}
-	if err := sendLiveRequestChannels(sessionCtx, conn, device.audio); err != nil {
+	requestAudio := device.audio && !videoOnly
+	if err := sendLiveRequestChannels(sessionCtx, conn, requestAudio, quality); err != nil {
 		return atStage("LIVE request", err)
 	}
-	publisher, err := newVideoPublisher(sessionCtx, rtspURL)
-	if err != nil {
-		return err
-	}
+	publisher := newVideoPublisher(output)
 	defer publisher.Close()
-	return receiveLiveObserved(sessionCtx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, device.audio, talk, live, observe)
+	return receiveLiveObserved(sessionCtx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, requestAudio, talk, live, observe, quality)
 }
 
 func connectCamera(
@@ -167,41 +176,16 @@ func connectAndAuthenticate(ctx context.Context, device camera) (net.Conn, error
 	return conn, nil
 }
 
-func checkRTSPListener(ctx context.Context, value string) error {
-	parsed, err := url.Parse(value)
-	if err != nil {
-		return fmt.Errorf("parse RTSP output URL: %w", err)
-	}
-	ip := net.ParseIP(parsed.Hostname())
-	if ip == nil {
-		return errors.New("RTSP loopback URL has an invalid IP address")
-	}
-	network := "tcp4"
-	if ip.To4() == nil {
-		network = "tcp6"
-	}
-	conn, err := (&net.Dialer{Timeout: connectTimeout}).DialContext(
-		ctx, network, net.JoinHostPort(parsed.Hostname(), parsed.Port()),
-	)
-	if err != nil {
-		return fmt.Errorf("RTSP loopback listener is unavailable: %w", err)
-	}
-	if err := conn.Close(); err != nil {
-		return fmt.Errorf("close RTSP preflight connection: %w", err)
-	}
-	return nil
-}
-
 func sendLiveRequest(ctx context.Context, conn net.Conn) error {
-	return sendLiveRequestChannels(ctx, conn, false)
+	return sendLiveRequestChannels(ctx, conn, false, QualityAuto)
 }
 
-func sendLiveRequestChannels(ctx context.Context, conn net.Conn, includeAudio bool) error {
+func sendLiveRequestChannels(ctx context.Context, conn net.Conn, includeAudio bool, quality int) error {
 	if err := contextError(ctx); err != nil {
 		return err
 	}
 	now := time.Now().Unix()
-	channels := [][]int{{1, 0}}
+	channels := [][]int{{1, quality}}
 	if includeAudio {
 		channels = append(channels, []int{2, 0})
 	}
@@ -267,7 +251,6 @@ func sendSessionCommand(ctx context.Context, conn net.Conn, packet []byte, opera
 
 type livePublisher interface {
 	Push([]byte, uint32) error
-	SetStartupDeadline(time.Time)
 	PublishedFrames() uint64
 	CurrentPublicationFrames() uint64
 	Generation() uint64
@@ -328,7 +311,7 @@ func receiveLiveWithTalkController(
 	talk *talkAudio,
 	live *LiveTalkback,
 ) (resultErr error) {
-	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, talk, live, nil)
+	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, talk, live, nil, QualityAuto)
 }
 
 func receiveLiveObserved(
@@ -340,6 +323,7 @@ func receiveLiveObserved(
 	talk *talkAudio,
 	live *LiveTalkback,
 	observe func(SessionEvent),
+	quality int,
 ) (resultErr error) {
 	if startupTimeout <= 0 || silenceTimeout <= 0 {
 		return fmt.Errorf("%w: video timeouts must be positive", ErrProtocol)
@@ -363,6 +347,7 @@ func receiveLiveObserved(
 		talk:           talk,
 		live:           live,
 		audioRequested: requestAudio,
+		quality:        quality,
 		observe:        observe,
 	}
 	defer receiver.finishTalk(&resultErr)

@@ -1,4 +1,9 @@
-"""Camera backed by a separately managed RTSP bridge."""
+"""Camera backed by a separately managed RTSP bridge.
+
+Home Assistant's go2rtc serves live WebRTC from ``stream_source`` and relays the
+browser microphone to the bridge's RTSP backchannel; the entity only adds the
+bridge TURN servers.
+"""
 
 import asyncio
 from io import BytesIO
@@ -8,19 +13,17 @@ from math import hypot
 from PIL import Image
 from homeassistant.components import camera as camera_component
 from homeassistant.components.camera import (
-    Camera, CameraEntityFeature, WebRTCSendMessage, async_register_webrtc_provider,
+    Camera, CameraEntityFeature, WebRTCClientConfiguration,
 )
-from homeassistant.components.camera.webrtc import WebRTCClientConfiguration
 from homeassistant.components.stream import CONF_RTSP_TRANSPORT
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from webrtc_models import RTCIceCandidateInit
 
 from .const import CONF_HOST, CONF_STREAM_URL
 from .coordinator import NetvueCoordinator, NetvueEntity
-from .webrtc import NetvueWebRTCProvider, TurnCredentials, async_get_turn_credentials
+from .turn import TurnCredentials, async_get_turn_credentials
 
 _BADGE_SIZE = 80
 _TURN_REFRESH_INTERVAL = 60
@@ -49,15 +52,12 @@ def _badge_image(image: bytes) -> bytes:
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
+    turn = None
     try:
         turn = await async_get_turn_credentials(hass)
     except HomeAssistantError as exc:
         _LOGGER.warning("%s; keeping the local stream configuration", exc)
-    else:
-        if turn is not None:
-            async_add_entities([NetvueTurnCamera(entry, entry.runtime_data, turn)])
-            return
-    async_add_entities([NetvueCamera(entry, entry.runtime_data)])
+    async_add_entities([NetvueCamera(entry, entry.runtime_data, turn)])
 
 
 class NetvueCamera(NetvueEntity, Camera):
@@ -65,17 +65,20 @@ class NetvueCamera(NetvueEntity, Camera):
     _attr_name = None
     _attr_supported_features = CameraEntityFeature.STREAM
 
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
+    def __init__(
+        self, entry: ConfigEntry, coordinator: NetvueCoordinator,
+        turn: TurnCredentials | None = None,
+    ) -> None:
         Camera.__init__(self)
         NetvueEntity.__init__(self, coordinator)
         self._attr_unique_id = entry.entry_id
-        url = entry.options.get(CONF_STREAM_URL, entry.data[CONF_STREAM_URL])
-        self._url = url
+        self._url = entry.options.get(CONF_STREAM_URL, entry.data[CONF_STREAM_URL])
         self._entry = entry
         self._host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
         self._entry_id = entry.entry_id
-        self._netvue_provider = None
-        self._remove_provider = None
+        # None while TURN is disabled; refreshed while the entity lives.
+        self._turn = turn
+        self._turn_refresh: asyncio.Task | None = None
         self.stream_options[CONF_RTSP_TRANSPORT] = "tcp"
 
     @property
@@ -87,25 +90,48 @@ class NetvueCamera(NetvueEntity, Camera):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self._netvue_provider = self._make_webrtc_provider()
-        self._remove_provider = self._register_webrtc_provider(self._netvue_provider)
-
-    def _make_webrtc_provider(self) -> NetvueWebRTCProvider:
-        return NetvueWebRTCProvider(self.hass, self._entry, self, self._host, self._url)
-
-    def _register_webrtc_provider(self, provider: NetvueWebRTCProvider):
-        return async_register_webrtc_provider(self.hass, provider)
+        if self._turn is not None and not self._turn.usable():
+            _LOGGER.warning("Netvue TURN is unavailable; only direct WebRTC may work")
+        # Refreshed even while disabled: TURN can be enabled after the entity loads.
+        self._turn_refresh = self._entry.async_create_background_task(
+            self.hass, self._async_refresh_turn(), "netvue TURN credentials",
+        )
 
     async def async_will_remove_from_hass(self) -> None:
         try:
-            if self._remove_provider is not None:
-                self._remove_provider()
-                self._remove_provider = None
-            if self._netvue_provider is not None:
-                await self._netvue_provider.async_shutdown()
-                self._netvue_provider = None
+            if self._turn_refresh is not None:
+                self._turn_refresh.cancel()
+                await asyncio.gather(self._turn_refresh, return_exceptions=True)
+                self._turn_refresh = None
         finally:
             await super().async_will_remove_from_hass()
+
+    async def _async_refresh_turn(self) -> None:
+        unavailable = self._turn is not None and not self._turn.usable()
+        while True:
+            await asyncio.sleep(_TURN_REFRESH_INTERVAL)
+            try:
+                turn = await async_get_turn_credentials(self.hass)
+            except HomeAssistantError:
+                turn = TurnCredentials((), 0)
+            if turn is None:
+                self._turn, unavailable = None, False
+            elif turn.usable():
+                self._turn = turn
+                if unavailable:
+                    _LOGGER.info("Netvue TURN credentials are available again")
+                unavailable = False
+            elif not unavailable:
+                _LOGGER.warning("Unable to refresh Netvue TURN credentials")
+                unavailable = True
+
+    @callback
+    def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
+        # HA hands these servers to the browser and to go2rtc for each offer.
+        configuration = WebRTCClientConfiguration()
+        if self._turn is not None:
+            configuration.configuration.ice_servers.extend(self._turn.usable())
+        return configuration
 
     @property
     def available(self) -> bool:
@@ -125,77 +151,3 @@ class NetvueCamera(NetvueEntity, Camera):
 
     async def stream_source(self) -> str:
         return self._url
-
-
-class NetvueTurnCamera(NetvueCamera):
-    """Use Netvue signalling and private ICE configuration only on this entity."""
-
-    def __init__(
-        self, entry: ConfigEntry, coordinator: NetvueCoordinator, turn: TurnCredentials,
-    ) -> None:
-        super().__init__(entry, coordinator)
-        self._turn = turn
-        self._turn_refresh: asyncio.Task | None = None
-
-    def _register_webrtc_provider(self, provider: NetvueWebRTCProvider):
-        # HA bypasses providers for a camera that supplies native WebRTC.
-        return None
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        if not self._turn.usable():
-            _LOGGER.warning("Netvue TURN is unavailable; only direct WebRTC may work")
-        self._turn_refresh = self._entry.async_create_background_task(
-            self.hass, self._async_refresh_turn(), "netvue TURN credentials",
-        )
-
-    async def async_will_remove_from_hass(self) -> None:
-        if self._turn_refresh is not None:
-            self._turn_refresh.cancel()
-            await asyncio.gather(self._turn_refresh, return_exceptions=True)
-            self._turn_refresh = None
-        await super().async_will_remove_from_hass()
-
-    async def _async_refresh_turn(self) -> None:
-        unavailable = not self._turn.usable()
-        while True:
-            await asyncio.sleep(_TURN_REFRESH_INTERVAL)
-            try:
-                turn = await async_get_turn_credentials(self.hass)
-            except HomeAssistantError:
-                turn = None
-            if turn is not None and turn.usable():
-                self._turn = turn
-                if unavailable:
-                    _LOGGER.info("Netvue TURN credentials are available again")
-                unavailable = False
-            elif not unavailable:
-                _LOGGER.warning("Unable to refresh Netvue TURN credentials")
-                unavailable = True
-
-    @callback
-    def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
-        configuration = WebRTCClientConfiguration()
-        configuration.configuration.ice_servers.extend(self._turn.usable())
-        return configuration
-
-    async def async_handle_async_webrtc_offer(
-        self, offer_sdp: str, session_id: str, send_message: WebRTCSendMessage,
-    ) -> None:
-        if self._netvue_provider is None:
-            raise HomeAssistantError("Netvue WebRTC camera is not available")
-        await self._netvue_provider.async_handle_async_webrtc_offer(
-            self, offer_sdp, session_id, send_message,
-        )
-
-    async def async_on_webrtc_candidate(
-        self, session_id: str, candidate: RTCIceCandidateInit,
-    ) -> None:
-        if self._netvue_provider is None:
-            raise HomeAssistantError("Netvue WebRTC camera is not available")
-        await self._netvue_provider.async_on_webrtc_candidate(session_id, candidate)
-
-    @callback
-    def close_webrtc_session(self, session_id: str) -> None:
-        if self._netvue_provider is not None:
-            self._netvue_provider.async_close_session(session_id)

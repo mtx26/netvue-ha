@@ -1,59 +1,49 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { KEEPALIVE_MS, PttController } from "../../custom_components/netvue_local/frontend/ptt.js";
-import { FakeChannel, FakeClock, fakeSender, fakeStream, fakeTrack, flush, manualMic } from "./helpers.mjs";
+import { PttController } from "../../custom_components/netvue_local/frontend/ptt.js";
+import { fakeSender, fakeStream, fakeTrack, flush, manualMic } from "./helpers.mjs";
 
 function setup() {
-  const clock = new FakeClock();
-  const channel = new FakeChannel();
   const sender = fakeSender();
   const mic = manualMic();
   const errors = [];
   const changes = [];
   const ptt = new PttController({
-    channel,
     sender,
     getUserMedia: mic.getUserMedia,
-    timers: clock.api,
     onChange: (s) => changes.push(s),
     onError: (c) => errors.push(c),
   });
-  channel.serverSend({ t: "state", state: "listening", id: 0 });
-  return { clock, channel, sender, mic, errors, changes, ptt };
+  return { sender, mic, errors, changes, ptt };
 }
 
-test("press is refused until the server announces listening", () => {
-  const clock = new FakeClock();
-  const channel = new FakeChannel();
-  const ptt = new PttController({ channel, sender: fakeSender(), getUserMedia: manualMic().getUserMedia, timers: clock.api });
-  assert.equal(ptt.press(), false);
-  assert.deepEqual(channel.sent, []);
-});
-
-test("press sends start, mic ready replaces the track, release sends stop and clears everything", async () => {
-  const { clock, channel, sender, mic, ptt } = setup();
+test("press puts the microphone on the sender, release takes it off and stops it", async () => {
+  const { sender, mic, ptt, changes } = setup();
   assert.equal(ptt.press(), true);
-  assert.deepEqual(channel.sent, [{ t: "start", id: 1 }]);
+  assert.deepEqual(ptt.snapshot, { pressed: true, phase: "opening" });
+  assert.deepEqual(sender.calls, []);
   const track = fakeTrack("m1");
-  const stream = fakeStream(track);
-  mic.calls[0].resolve(stream);
+  mic.calls[0].resolve(fakeStream(track));
   await flush();
   assert.deepEqual(sender.calls, ["m1"]);
-  clock.advance(KEEPALIVE_MS * 3);
-  assert.equal(channel.messages("keepalive").length, 3);
-  assert.deepEqual(channel.messages("keepalive")[0], { t: "keepalive", id: 1 });
+  assert.deepEqual(ptt.snapshot, { pressed: true, phase: "speaking" });
   ptt.release();
-  assert.deepEqual(channel.sent.at(-1), { t: "stop", id: 1 });
-  assert.equal(sender.calls.at(-1), null);
+  assert.deepEqual(sender.calls, ["m1", null]);
   assert.equal(track.stopped, true);
-  assert.equal(clock.pending, 0);
-  const before = channel.sent.length;
-  clock.advance(5000);
-  assert.equal(channel.sent.length, before);
+  assert.deepEqual(changes.map((c) => c.phase), ["opening", "speaking", "idle"]);
+  ptt.release();
+  assert.deepEqual(sender.calls, ["m1", null], "a second release does nothing");
+});
+
+test("only one press at a time", () => {
+  const { mic, ptt } = setup();
+  assert.equal(ptt.press(), true);
+  assert.equal(ptt.press(), false);
+  assert.equal(mic.calls.length, 1);
 });
 
 test("a getUserMedia resolved after release never reaches the sender and its tracks are stopped", async () => {
-  const { sender, mic, ptt, channel } = setup();
+  const { sender, mic, ptt, errors } = setup();
   ptt.press();
   ptt.release();
   const track = fakeTrack("late");
@@ -61,7 +51,8 @@ test("a getUserMedia resolved after release never reaches the sender and its tra
   await flush();
   assert.equal(track.stopped, true);
   assert.ok(!sender.calls.includes("late"));
-  assert.deepEqual(channel.messages("stop"), [{ t: "stop", id: 1 }]);
+  assert.deepEqual(errors, []);
+  assert.equal(ptt.snapshot.pressed, false);
 });
 
 test("a stale mic of press 1 cannot be used by press 2", async () => {
@@ -95,150 +86,107 @@ test("replaceTrack pending during release ends with replaceTrack(null) and stopp
   await flush();
   assert.equal(sender.calls.at(-1), null);
   assert.equal(track.stopped, true);
+  assert.equal(ptt.snapshot.phase, "idle");
 });
 
-test("rapid press/release cycles use strictly increasing ids and leave no timer", async () => {
-  const { clock, channel, mic, ptt } = setup();
+test("rapid press/release cycles leave no microphone running", async () => {
+  const { sender, mic, ptt } = setup();
   for (let i = 0; i < 50; i++) {
     assert.equal(ptt.press(), true);
-    assert.equal(ptt.press(), false);
-    ptt.release();
     ptt.release();
   }
-  const ids = channel.messages("start").map((m) => m.id);
-  assert.deepEqual(ids, Array.from({ length: 50 }, (_, i) => i + 1));
-  assert.equal(channel.messages("stop").length, 50);
-  assert.equal(clock.pending, 0);
-  for (const call of mic.calls) {
-    call.resolve(fakeStream(fakeTrack()));
-  }
+  const tracks = mic.calls.map((call, i) => {
+    const track = fakeTrack(`t${i}`);
+    call.resolve(fakeStream(track));
+    return track;
+  });
   await flush();
+  assert.ok(tracks.every((t) => t.stopped));
+  assert.deepEqual(sender.calls.filter((c) => c !== null), []);
 });
 
-test("microphone denied reports a mic error, sends stop and keeps the controller usable", async () => {
-  const { mic, ptt, errors, channel, sender } = setup();
-  ptt.press();
-  mic.calls[0].reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));
-  await flush();
-  assert.deepEqual(errors, ["mic_denied"]);
-  assert.deepEqual(channel.messages("stop"), [{ t: "stop", id: 1 }]);
-  assert.equal(ptt.snapshot.pressed, false);
-  assert.equal(ptt.snapshot.ready, true);
-  assert.equal(sender.calls.at(-1), null);
-  assert.equal(ptt.press(), true);
-});
-
-test("insecure context and missing devices map to dedicated codes", async () => {
-  for (const [name, code] of [["InsecureContext", "mic_insecure"], ["NotFoundError", "mic_missing"], ["Boom", "mic_failed"]]) {
-    const { mic, ptt, errors } = setup();
+test("microphone errors map to dedicated codes and keep the controller usable", async () => {
+  for (const [name, code] of [
+    ["NotAllowedError", "mic_denied"],
+    ["InsecureContext", "mic_insecure"],
+    ["NotFoundError", "mic_missing"],
+    ["NotReadableError", "mic_busy"],
+    ["NotSupportedError", "mic_unsupported"],
+    ["Boom", "mic_failed"],
+  ]) {
+    const { mic, ptt, errors, sender } = setup();
     ptt.press();
     mic.calls[0].reject(Object.assign(new Error(), { name }));
     await flush();
-    assert.deepEqual(errors, [code]);
+    assert.deepEqual(errors, [code], name);
+    assert.equal(ptt.snapshot.pressed, false);
+    assert.equal(sender.calls.at(-1), null);
+    assert.equal(ptt.press(), true);
   }
 });
 
-for (const code of ["busy", "unavailable", "failed", "timeout", "unsupported"]) {
-  test(`server error ${code} stops the local mic and keeps the connection`, async () => {
-    const { mic, ptt, errors, channel, sender } = setup();
-    ptt.press();
-    const track = fakeTrack();
-    mic.calls[0].resolve(fakeStream(track));
-    await flush();
-    channel.serverSend({ t: "error", code, id: 1 });
-    channel.serverSend({ t: "state", state: "listening", id: 1 });
-    assert.deepEqual(errors, [code]);
-    assert.equal(track.stopped, true);
-    assert.equal(sender.calls.at(-1), null);
-    assert.equal(ptt.snapshot.pressed, false);
-    assert.equal(ptt.snapshot.ready, true);
-    assert.equal(channel.readyState, "open");
-  });
-}
-
-test("server states drive the opening/speaking phase and stale acks are ignored", () => {
-  const { ptt, channel, errors } = setup();
+test("an error after release is not reported", async () => {
+  const { mic, ptt, errors } = setup();
   ptt.press();
-  assert.equal(ptt.snapshot.phase, "opening");
-  channel.serverSend({ t: "state", state: "speaking", id: 1 });
-  assert.equal(ptt.snapshot.phase, "speaking");
   ptt.release();
-  channel.serverSend({ t: "state", state: "speaking", id: 1 });
-  assert.equal(ptt.snapshot.phase, "idle");
-  ptt.press();
-  channel.serverSend({ t: "state", state: "speaking", id: 1 });
-  channel.serverSend({ t: "error", code: "busy", id: 1 });
-  assert.equal(ptt.snapshot.phase, "opening");
+  mic.calls[0].reject(Object.assign(new Error(), { name: "NotAllowedError" }));
+  await flush();
   assert.deepEqual(errors, []);
 });
 
-test("a late ack after release cannot re-enable the mic", async () => {
-  const { ptt, channel, mic, sender } = setup();
+test("a stream without an audio track is a missing microphone", async () => {
+  const { mic, ptt, errors } = setup();
   ptt.press();
-  ptt.release();
-  channel.serverSend({ t: "state", state: "opening", id: 1 });
-  channel.serverSend({ t: "state", state: "speaking", id: 1 });
-  mic.calls[0].resolve(fakeStream(fakeTrack("x")));
+  const video = { ...fakeTrack("v"), kind: "video" };
+  mic.calls[0].resolve(fakeStream(video));
   await flush();
-  assert.equal(ptt.snapshot.pressed, false);
-  assert.ok(!sender.calls.includes("x"));
+  assert.deepEqual(errors, ["mic_missing"]);
+  assert.equal(video.stopped, true);
 });
 
-test("the server ending a press by itself releases the mic", async () => {
-  const { ptt, channel, mic, sender } = setup();
-  ptt.press();
-  mic.calls[0].resolve(fakeStream(fakeTrack("a")));
+test("a microphone that ends or a failing replaceTrack ends the press", async () => {
+  const ended = setup();
+  ended.ptt.press();
+  const track = fakeTrack("m");
+  ended.mic.calls[0].resolve(fakeStream(track));
   await flush();
-  channel.serverSend({ t: "state", state: "speaking", id: 1 });
-  channel.serverSend({ t: "state", state: "listening", id: 1 });
-  assert.equal(ptt.snapshot.pressed, false);
-  assert.equal(sender.calls.at(-1), null);
-  assert.equal(channel.messages("stop").length, 0);
+  track.listeners.ended();
+  assert.deepEqual(ended.errors, ["mic_failed"]);
+  assert.equal(ended.ptt.snapshot.pressed, false);
+  assert.equal(ended.sender.calls.at(-1), null);
+
+  const rejected = setup();
+  rejected.sender.replaceTrack = (t) => {
+    rejected.sender.calls.push(t === null ? null : t.id);
+    return t === null ? Promise.resolve() : Promise.reject(new Error("closed"));
+  };
+  rejected.ptt.press();
+  const other = fakeTrack("r");
+  rejected.mic.calls[0].resolve(fakeStream(other));
+  await flush();
+  assert.deepEqual(rejected.errors, ["mic_failed"]);
+  assert.equal(other.stopped, true);
+  assert.equal(rejected.sender.calls.at(-1), null);
 });
 
-test("data channel close releases immediately and disables push-to-talk", async () => {
-  const { ptt, channel, clock, mic, sender } = setup();
+test("dispose stops the microphone and refuses later presses", async () => {
+  const { mic, ptt, sender, changes } = setup();
   ptt.press();
-  const track = fakeTrack();
+  const track = fakeTrack("m");
   mic.calls[0].resolve(fakeStream(track));
   await flush();
-  channel.close();
-  assert.equal(ptt.snapshot.pressed, false);
-  assert.equal(ptt.snapshot.ready, false);
+  ptt.dispose();
   assert.equal(track.stopped, true);
   assert.equal(sender.calls.at(-1), null);
-  assert.equal(clock.pending, 0);
+  assert.equal(changes.at(-1).pressed, false);
   assert.equal(ptt.press(), false);
 });
 
-test("a failing channel send ends the press", () => {
-  const { ptt, channel, errors, clock } = setup();
-  ptt.press();
-  channel.send = () => {
+test("a replaceTrack that throws synchronously on a closed sender is ignored", () => {
+  const { ptt, sender } = setup();
+  sender.replaceTrack = () => {
     throw new Error("closed");
   };
-  clock.advance(KEEPALIVE_MS);
-  assert.equal(ptt.snapshot.pressed, false);
-  assert.deepEqual(errors, ["failed"]);
-  assert.equal(clock.pending, 0);
-});
-
-test("dispose releases, detaches listeners and ignores later messages", () => {
-  const { ptt, channel, clock } = setup();
   ptt.press();
-  ptt.dispose();
-  assert.deepEqual(channel.sent.at(-1), { t: "stop", id: 1 });
-  assert.equal(channel.listenerCount, 0);
-  assert.equal(clock.pending, 0);
-  assert.equal(ptt.press(), false);
-});
-
-test("malformed or unknown messages are ignored", () => {
-  const { ptt, channel } = setup();
-  ptt.press();
-  channel.listeners.get("message")[0]({ data: "not json" });
-  channel.serverSend({ t: "state", state: "speaking", id: 99 });
-  channel.serverSend({ t: "state", state: "speaking", id: "1" });
-  channel.serverSend(null);
-  assert.equal(ptt.snapshot.phase, "opening");
+  assert.doesNotThrow(() => ptt.dispose());
 });

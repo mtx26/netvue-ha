@@ -27,44 +27,36 @@ var continuousRetryPolicy = retryPolicy{
 
 type SessionEvent struct {
 	FrameAt time.Time
-	Error   string
+	// FrameRate is the published video cadence since the previous event, in
+	// frames per second; zero on the first event of a session.
+	FrameRate float64
+	Error     string
 }
 
-// RunContinuous retries recoverable session failures until ctx is canceled.
+// RunContinuous retries recoverable session failures until ctx is canceled
+// and serves the stream at rtspURL.
 func RunContinuous(ctx context.Context, source, target, rtspURL string) error {
-	return RunContinuousWithTalkbackAndDiscovery(ctx, source, target, rtspURL, nil, nil)
+	if _, _, err := validateSessionAddresses(source, target); err != nil {
+		return err
+	}
+	server, path, err := listenRTSPURL(rtspURL)
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	return RunContinuousObserved(ctx, source, target, RTSPOutput{Server: server, Path: path}, nil, nil, nil, QualityAuto)
 }
 
-// RunContinuousWithTalkback binds the controller only to each active session.
-func RunContinuousWithTalkback(ctx context.Context, source, target, rtspURL string, live *LiveTalkback) error {
-	return RunContinuousWithTalkbackAndDiscovery(ctx, source, target, rtspURL, live, nil)
-}
-
-// RunContinuousWithDiscovery reports each valid discovery without affecting the session.
-func RunContinuousWithDiscovery(
-	ctx context.Context,
-	source, target, rtspURL string,
-	onDiscovery func(DiscoveryResult),
-) error {
-	return RunContinuousWithTalkbackAndDiscovery(ctx, source, target, rtspURL, nil, onDiscovery)
-}
-
-// RunContinuousWithTalkbackAndDiscovery binds talkback and observes local discovery results.
-func RunContinuousWithTalkbackAndDiscovery(
-	ctx context.Context,
-	source, target, rtspURL string,
-	live *LiveTalkback,
-	onDiscovery func(DiscoveryResult),
-) error {
-	return RunContinuousObserved(ctx, source, target, rtspURL, live, onDiscovery, nil)
-}
-
+// RunContinuousObserved binds talkback only to each active session and
+// reports discoveries and session events without affecting the session.
 func RunContinuousObserved(
 	ctx context.Context,
-	source, target, rtspURL string,
+	source, target string,
+	output RTSPOutput,
 	live *LiveTalkback,
 	onDiscovery func(DiscoveryResult),
 	observe func(SessionEvent),
+	quality int,
 ) error {
 	cameraLabel := "invalid address"
 	if ip, err := validateLANIPv4(target); err == nil {
@@ -73,10 +65,22 @@ func RunContinuousObserved(
 	var cached camera
 	runSession := func(ctx context.Context) error {
 		return runSessionWithCachedCamera(
-			ctx, source, target, rtspURL, 0, nil, live, onDiscovery, &cached, observe,
+			ctx, source, target, output, 0, nil, live, onDiscovery, &cached, observe, quality, false,
 		)
 	}
 	return superviseObserved(ctx, cameraLabel, runSession, continuousRetryPolicy, waitForRetry, observe)
+}
+
+// RunSubStream supervises a second session of the camera: SD video only. With
+// no audio it sends no Q5, whose effect on another session's talkback is unknown.
+func RunSubStream(ctx context.Context, source, target string, output RTSPOutput) error {
+	var cached camera
+	runSession := func(ctx context.Context) error {
+		return runSessionWithCachedCamera(
+			ctx, source, target, output, 0, nil, nil, nil, &cached, nil, QualitySD, true,
+		)
+	}
+	return superviseObserved(ctx, target+" sub-stream", runSession, continuousRetryPolicy, waitForRetry, nil)
 }
 
 func jitterDelay(delay time.Duration) time.Duration {

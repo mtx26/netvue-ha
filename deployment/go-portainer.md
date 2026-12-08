@@ -4,17 +4,15 @@
 
 - Un nœud Swarm Linux/amd64 sur le LAN, avec Home Assistant dans le même réseau
   host.
-- Les ports locaux `8554` et `8765` disponibles.
+- Les ports locaux `8554` (RTSP du pont) et `8765` (API) disponibles, ainsi que
+  ceux de Frigate (§ 5).
 - Dépôt GitHub public pour installer l'intégration avec HACS.
 - Image `ghcr.io/mtx26/netvue-bridge-go` publique pour que Portainer la
   télécharge sans authentification.
 
-La stack utilise une passerelle Go et MediaMTX. L'API et RTSP écoutent sur
-`127.0.0.1`, sans authentification distincte ; les processus partageant le
-réseau host peuvent y accéder.
-Seul RTSP/TCP est activé dans MediaMTX ; les transports UDP, MoQ et les
-autres services sont désactivés. Pour un test manuel, utiliser
-[mediamtx.yml](./mediamtx.yml), pas la configuration par défaut de MediaMTX.
+La stack lance le pont Go et Frigate. L'API et le RTSP du pont écoutent sur
+`127.0.0.1`, en TCP, sans authentification distincte ; les processus partageant
+le réseau host peuvent y accéder.
 
 ## 1. Ajouter la stack
 
@@ -26,28 +24,17 @@ le contenu de [go-stack.yaml](./go-stack.yaml).
 | `NETVUE_NODE` | Nom du nœud Swarm qui héberge HA |
 | `NETVUE_SOURCE` | IPv4 LAN locale de ce nœud |
 | `NETVUE_BRIDGE_IMAGE` | Facultatif : tag ou digest Go à la place de `latest` |
-| `NETVUE_AI_IMAGE` | Facultatif : image IA, `ghcr.io/mtx26/netvue-ai:latest` par défaut |
+| `NETVUE_FRIGATE_IMAGE` | Facultatif : image Frigate ; par défaut Frigate 0.18.4 épinglé par son empreinte |
 
-Le workflow GitHub publie l'image IA après les tests sur `main`. Le paquet
-GHCR doit être public ou accessible au registre configuré dans Portainer.
+Le paquet GHCR du pont doit être public ou accessible au registre configuré
+dans Portainer.
 
-La conservation temporaire, sa limite de stockage et les paramètres TURN se
-configurent dans **Home Assistant → Paramètres → Appareils et services →
-Netvue → Configurer**. Ne modifiez plus les variables Docker pour ces réglages.
-
-Un volume Docker local nommé par la stack est créé automatiquement sur le nœud
-choisi. Le service `recordings-init` prépare ses droits pour les deux services
-non-root. Le volume persiste après suppression de la stack ; sa suppression
-efface les enregistrements. Il reste sur ce nœud et ne suit pas un changement
-de `NETVUE_NODE`.
-
-Si une ancienne installation utilisait un répertoire hôte, ses enregistrements
-ne sont pas transférés automatiquement dans ce nouveau volume. Conserver ce
-répertoire et prévoir une migration avant de le supprimer.
+Les paramètres TURN se configurent dans **Home Assistant → Paramètres →
+Appareils et services → Netvue → Configurer**.
 
 Le nom du nœud figure dans Portainer ; l'IPv4 est visible avec `ip -4 address`
-sur le serveur. Cliquer sur **Deploy the stack**. Aucun fichier MediaMTX ni
-port publié supplémentaire n'est nécessaire.
+sur le serveur. Cliquer sur **Deploy the stack**. Aucun port publié
+supplémentaire n'est nécessaire.
 
 ## 2. Installer Netvue Local avec HACS
 
@@ -69,8 +56,8 @@ les entités et le dépannage.
 
 Garde ton URL HTTPS et ton tunnel Cloudflare actuels. Le tunnel transporte
 Home Assistant et la signalisation WebRTC. **Cloudflare Realtime TURN**,
-un service distinct, relaie l'image et le son WebRTC si le navigateur ne
-peut pas joindre directement le pont. Rien à changer dans le DNS, rien
+un service distinct, relaie l'image, le son et le micro (servis par le go2rtc
+de Home Assistant) quand le navigateur ne peut pas le joindre directement. Rien à changer dans le DNS, rien
 à installer sur le téléphone, aucun port à ouvrir sur la box. Le RTSP et
 l'API du pont restent sur `127.0.0.1`.
 
@@ -106,31 +93,84 @@ l'API du pont restent sur `127.0.0.1`.
    navigateur confirme l'usage du relais.
 
 **Dépannage.** Le pont doit joindre `rtc.live.cloudflare.com` en HTTPS
-(TCP 443). Le pont et le navigateur doivent pouvoir joindre
-`turn.cloudflare.com` en UDP 3478 ou en TURN/TLS sur TCP 443. Ces
+(TCP 443) pour obtenir les identifiants. Home Assistant (son go2rtc) et le
+navigateur doivent pouvoir joindre `turn.cloudflare.com` en UDP 3478 ou en TURN/TLS sur TCP 443. Ces
 connexions sont sortantes. Une erreur `Cloudflare API HTTP 404` peut
 indiquer que Cloudflare ne trouve pas la clé TURN. Vérifie que l'ID
 correspond à une clé encore présente dans **Realtime → TURN** et que
 le jeton vient de cette même clé. Si tu n'as plus le bon jeton, crée une
-nouvelle clé TURN, remplace **les deux variables** dans Portainer et
-redéploie. Pour `401` ou `403`, vérifie aussi le couple ID/jeton. Un
-échec TURN n'arrête pas la publication RTSP : WebRTC direct reste
-possible sur le LAN.
+nouvelle clé TURN et saisis son ID et son jeton dans les **Paramètres
+globaux** de Netvue Local. Pour `401` ou `403`, vérifie aussi le couple
+ID/jeton. Un
+échec TURN n'arrête pas le flux RTSP : le direct reste possible sur le
+LAN.
 
-Le pont accepte jusqu'à 4 spectateurs WebRTC par caméra ; au-delà, la carte
-affiche « trop de visionneuses ». Un seul spectateur à la fois peut parler
-(les autres reçoivent « occupé »). Appuyer sur le micro ne recrée jamais la
-session.
+Un seul spectateur à la fois peut parler : le micro d'un autre est ignoré tant
+que le premier n'a pas fait de pause d'une seconde. Appuyer sur le micro ne
+recrée jamais la session.
 
-**Repli et coût.** Avec TURN configuré, les caméras Netvue utilisent
-la carte `netvue-camera-card`, **sans repli HLS**. Les autres caméras et les flux RTSP ne changent pas. Pour
-revenir au comportement local, enlève **les deux variables**, redéploie
-la stack et recharge les entrées Netvue. Les laisser toutes deux vides
-désactive TURN ; en renseigner une seule empêche le démarrage du pont.
+Home Assistant garde l'ID et le jeton dans son stockage privé et les renvoie
+au pont à chaque démarrage de celui-ci ; le pont ne les écrit pas sur disque.
+
+**Retrait et coût.** Pour revenir au comportement local, désactive TURN dans
+les **Paramètres globaux** de Netvue Local.
 La [tarification Realtime](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)
 annonce 1 000 Go sortants par mois offerts, partagés entre TURN et SFU,
 puis 0,05 $ US/Go. Une lecture WebRTC directe sur le LAN ne consomme
 pas ce quota.
+
+## 5. Détection et enregistrement par événements avec Frigate
+
+La stack lance [Frigate](https://docs.frigate.video/) sur le même nœud, en
+réseau host. Il lit les flux du pont : le sous-flux 360p pour la détection,
+le flux 1080p pour l'enregistrement. Il ne crée aucune session caméra.
+
+Au premier démarrage, `frigate-init` écrit une configuration de départ dans le
+volume `frigate-config` (jamais réécrite ensuite) :
+
+- ports déplacés pour cohabiter avec le pont : API interne
+  `127.0.0.1:5005`, API go2rtc `127.0.0.1:1984`, RTSP de son go2rtc
+  `127.0.0.1:8564` ; seuls `8971` (HTTPS avec identifiants) et `8555`
+  (média WebRTC) sont joignables depuis le LAN ;
+- détection OpenVINO sur le processeur, sans accélérateur ;
+- conservation : pas d'enregistrement continu, mouvements 3 jours, alertes,
+  détections et captures 10 jours ;
+- MQTT désactivé, aucune caméra.
+
+1. Ouvrir `https://<nœud>:8971`. Le mot de passe de l'utilisateur `admin`
+   figure dans les journaux du service `frigate` au premier démarrage.
+2. Dans **Paramètres → Éditeur de configuration**, ajouter les caméras, avec
+   un nom de 20 caractères au plus et le nom de flux donné par Netvue Local
+   (`netvue_<ip>`), par exemple :
+
+   ```yaml
+   cameras:
+     netvue_cam2:
+       ffmpeg:
+         inputs:
+           - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2_sd
+             roles: [detect]
+           - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2
+             roles: [record]
+       detect:
+         width: 640
+         height: 360
+         fps: 5
+   ```
+
+3. Pour Home Assistant, activer MQTT vers le Mosquitto existant
+   (`mqtt: {enabled: true, host: 127.0.0.1, user: …, password: …}`), puis
+   installer l'intégration **Frigate** par HACS avec l'URL
+   `http://127.0.0.1:5005` (port interne, HA partage le réseau host). Elle
+   crée les entités caméra, les capteurs d'objets et les événements.
+4. Les zones, objets suivis et notifications se règlent dans Frigate et dans
+   les automatisations HA.
+
+Mesure locale sur ce serveur (caméra 2, scène calme) : 5 images/s analysées,
+environ 10 ms par inférence, 5 à 9 % d'un cœur et 1,1 Go de mémoire. La
+limite du service est de 3 Go, caches en mémoire compris : la relever si
+plusieurs caméras la saturent. Les enregistrements Frigate occupent le volume
+`frigate-media` ; régler leur conservation dans Frigate selon le disque.
 
 ## Versions et vérification
 
@@ -138,6 +178,36 @@ Le [workflow GitHub](../.github/workflows/ci.yml) teste Go et HA,
 puis publie l'image `latest` et le tag `sha-<commit>` sur `main`. HACS suit la
 branche par défaut, ou une release GitHub si elle existe. L'accès GHCR depuis
 Portainer et l'installation réelle restent à vérifier.
+
+**Passage au pont « caméra RTSP » et à Frigate (phase 73).** Le pont sert
+désormais les flux sur `127.0.0.1:8554` ; Frigate remplace le service IA
+`netvue-ai`, MediaMTX et l'enregistrement maison. Mettre à jour ensemble la
+stack et l'intégration HA (HACS), puis recharger les entrées Netvue : une
+ancienne intégration utilise des routes WebRTC, IA et d'enregistrement que le
+pont n'a plus. Au démarrage, le pont attend jusqu'à 30 s que l'ancien MediaMTX
+libère le port 8554.
+
+Portainer ne supprime pas les services retirés du fichier, sauf avec l'option
+**Prune services** : l'activer au déploiement, ou supprimer à la main les
+services `mediamtx`, `recordings-init`, `protected-recordings-init`,
+`netvue-ai` et `netvue-ai-init`. Sinon l'ancien MediaMTX garde le port 8554 et
+le pont ne démarre pas, et l'ancienne IA continue de tourner.
+
+Les volumes de l'ancienne stack ne sont plus utilisés mais restent sur le
+nœud : `recordings` (enregistrements et vidéos maison, et l'ancien fichier de
+réglages `.netvue-settings.json`, qui contient le jeton TURN en clair),
+`recordings-protected` (vidéos protégées) et `netvue-ai-config` (zones et
+règles de l'IA maison). Les supprimer efface définitivement ces données ;
+récupérer d'abord les vidéos à garder. Si le volume `recordings` est gardé,
+envisager de changer de clé TURN.
+
+Après la mise à jour, si TURN était activé, ressaisir une fois le jeton dans
+les **Paramètres globaux** de Netvue Local : l'ancienne version le laissait au
+pont, qui ne le garde plus. Retirer aussi des tableaux de bord les cartes
+`custom:netvue-protected-card`, qui n'existent plus. Dans Home Assistant, les anciennes entités (IA, zones,
+enregistrement) restent dans le registre comme indisponibles et se suppriment
+à la main ; les automatisations qui utilisaient les déclencheurs, conditions
+ou événements IA de Netvue Local doivent être refaites avec Frigate.
 
 `latest` évolue à chaque publication mais ne met pas à jour une stack déjà
 déployée. Pour figer la version, utiliser le digest indiqué dans le résumé du

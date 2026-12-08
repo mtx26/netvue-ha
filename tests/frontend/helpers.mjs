@@ -56,47 +56,6 @@ export class FakeClock {
 
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-export class FakeChannel {
-  constructor() {
-    this.readyState = "open";
-    this.sent = [];
-    this.listeners = new Map();
-  }
-
-  addEventListener(type, fn) {
-    this.listeners.set(type, [...(this.listeners.get(type) || []), fn]);
-  }
-
-  removeEventListener(type, fn) {
-    this.listeners.set(type, (this.listeners.get(type) || []).filter((f) => f !== fn));
-  }
-
-  get listenerCount() {
-    return [...this.listeners.values()].reduce((n, list) => n + list.length, 0);
-  }
-
-  send(text) {
-    this.sent.push(JSON.parse(text));
-  }
-
-  messages(type) {
-    return this.sent.filter((m) => m.t === type);
-  }
-
-  serverSend(message) {
-    for (const fn of this.listeners.get("message") || []) {
-      fn({ data: JSON.stringify(message) });
-    }
-  }
-
-  close() {
-    this.readyState = "closed";
-    for (const fn of this.listeners.get("close") || []) {
-      fn({});
-    }
-  }
-}
-
 export function fakeTrack(id = "mic") {
   const track = {
     id,
@@ -167,11 +126,7 @@ export class FakePC {
   }
 
   createDataChannel(label, init) {
-    const channel = new FakeChannel();
-    channel.label = label;
-    channel.init = init;
-    this.channels.push(channel);
-    return channel;
+    this.channels.push({ label, init });
   }
 
   async createOffer() {

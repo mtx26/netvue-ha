@@ -1,8 +1,7 @@
-import "./detection-zone-editor.js";
 import { translator } from "./i18n.js";
 
 const FLOW_PATH = "config/config_entries/options/flow";
-const PAGES = ["camera", "detection", "zones", "player", "global_settings"];
+const PAGES = ["camera", "global_settings"];
 const TRANSLATION_PREFIX = "component.netvue_local.options.";
 
 const STYLE = `
@@ -28,17 +27,13 @@ const STYLE = `
   [hidden] { display:none !important; }
 `;
 
-export function entityForEntry(entries, states, entryId) {
-  const entities = Object.entries(states || {})
+function camerasForEntries(entries, states, entryId) {
+  const names = new Map(Object.entries(states || {})
     .filter(([entityId, state]) => entityId.startsWith("camera.") && state?.attributes?.netvue_entry_id)
-    .map(([entityId, state]) => [state.attributes.netvue_entry_id, {
-      entityId, name: state.attributes.friendly_name,
-    }]);
-  const byEntry = new Map(entities);
+    .map(([, state]) => [state.attributes.netvue_entry_id, state.attributes.friendly_name]));
   const cameras = entries.map((entry) => ({
-    entityId: byEntry.get(entry.entry_id)?.entityId || null,
     entryId: entry.entry_id,
-    name: byEntry.get(entry.entry_id)?.name || entry.title,
+    name: names.get(entry.entry_id) || entry.title,
   }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const selected = entryId ? cameras.find((camera) => camera.entryId === entryId) : cameras[0];
@@ -122,18 +117,18 @@ export class NetvueSettingsPanel extends HTMLElement {
     root.querySelector("[data-title]").textContent = t("settingsTitle");
     root.querySelector("[data-camera-label]").textContent = t("settingsCamera");
     root.querySelector("[data-back]").textContent = t("settingsBack");
-    this._save.textContent = t("zoneSave");
+    this._save.textContent = t("settingsSave");
     this._retry.textContent = t("settingsRetry");
     if (!this._entries) {
       this._select.disabled = true;
       this._nav.hidden = true;
       this._section.hidden = true;
-      this._message.textContent = t(this._entriesError ? "zoneLoadError" : "settingsLoading");
+      this._message.textContent = t(this._entriesError ? "settingsLoadError" : "settingsLoading");
       this._retry.hidden = !this._entriesError;
       if (!this._entriesError && !this._entriesRequest) this._loadEntries();
       return;
     }
-    const { cameras, selected } = entityForEntry(
+    const { cameras, selected } = camerasForEntries(
       this._entries, this._hass.states, params.get("config_entry") || params.get("entry_id"),
     );
     const options = JSON.stringify(cameras);
@@ -144,11 +139,10 @@ export class NetvueSettingsPanel extends HTMLElement {
     this._select.value = selected?.entryId || "";
     this._select.disabled = !cameras.length || Boolean(this._saving);
     this._nav.hidden = !selected;
-    const key = JSON.stringify([selected?.entityId, selected?.entryId, page, language]);
+    const key = JSON.stringify([selected?.entryId, page, language]);
     if (key === this._pageKey) return;
     this._pageKey = key;
     this._entryId = selected?.entryId;
-    this._entityId = selected?.entityId;
     this._page = page;
     this._language = language;
     this._t = t;
@@ -189,7 +183,7 @@ export class NetvueSettingsPanel extends HTMLElement {
     this._save.hidden = true;
     this._retry.hidden = true;
     this._section.hidden = true;
-    this._message.textContent = this._t(this._entryId ? (saved ? "zoneSaved" : "settingsLoading") : "settingsNoCamera");
+    this._message.textContent = this._t(this._entryId ? (saved ? "settingsSaved" : "settingsLoading") : "settingsNoCamera");
     if (!this._entryId) return;
 
     const entryId = this._entryId;
@@ -217,11 +211,11 @@ export class NetvueSettingsPanel extends HTMLElement {
       if (request !== this._request) return;
       if (form.type !== "form") throw new Error("Missing options form");
       this._showForm(form);
-      this._message.textContent = saved ? this._t("zoneSaved") : "";
+      this._message.textContent = saved ? this._t("settingsSaved") : "";
     } catch {
       if (request !== this._request) return;
       this._discardFlow();
-      this._message.textContent = this._t("zoneLoadError");
+      this._message.textContent = this._t("settingsLoadError");
       this._retry.hidden = false;
     }
   }
@@ -243,20 +237,12 @@ export class NetvueSettingsPanel extends HTMLElement {
 
   _showForm(form) {
     const step = `step.${this._page}`;
-    this._zoneEditor = null;
     this._inputs = new Map();
     this._section.querySelector("h2").textContent = this._label(`${step}.title`, this._t(`settings_${this._page}`));
-    this._description.textContent = this._page === "zones" ? ""
-      : this._label(`${step}.description`, "", form.description_placeholders);
+    this._description.textContent = this._label(`${step}.description`, "", form.description_placeholders);
     this._description.hidden = !this._description.textContent;
     this._fields.replaceChildren();
     for (const field of form.data_schema) {
-      if (field.name === "ai_zones") {
-        this._zoneEditor = document.createElement("netvue-detection-zone-editor");
-        this._zoneEditor.configure(this._t, field.default || {}, this._hass, this._entityId);
-        this._fields.appendChild(this._zoneEditor);
-        continue;
-      }
       const label = document.createElement("label");
       label.textContent = this._label(`${step}.data.${field.name}`, field.name);
       const input = document.createElement("input");
@@ -287,7 +273,6 @@ export class NetvueSettingsPanel extends HTMLElement {
     const values = Object.fromEntries(Array.from(this._inputs, ([key, input]) => [key,
       input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value,
     ]));
-    if (this._zoneEditor) values.ai_zones = this._zoneEditor.zones;
     this._saving = true;
     this._save.disabled = true;
     this._select.disabled = true;
@@ -301,16 +286,16 @@ export class NetvueSettingsPanel extends HTMLElement {
         await this._open(true);
       } else if (result.type === "form") {
         this._message.textContent = Object.values(result.errors || {})
-          .map((error) => this._label(`error.${error}`, this._t("zoneSaveError"))).join(" ")
-          || this._t("zoneSaveError");
+          .map((error) => this._label(`error.${error}`, this._t("settingsSaveError"))).join(" ")
+          || this._t("settingsSaveError");
       } else {
         this._discardFlow();
-        this._message.textContent = this._t("zoneSaveError");
+        this._message.textContent = this._t("settingsSaveError");
         this._retry.hidden = false;
       }
     } catch {
       if (request === this._request) {
-        this._message.textContent = this._t("zoneSaveError");
+        this._message.textContent = this._t("settingsSaveError");
       }
     } finally {
       this._saving = false;

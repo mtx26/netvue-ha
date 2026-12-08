@@ -15,7 +15,7 @@ exécuter des tests hors ligne ciblés.
    `docs/netvue-connections-and-reconnection.md`. Lire seulement les sections
    utiles : `graphify section "<titre>"`.
 2. Le code actif : `internal/netvue/` (protocole, médias, supervision),
-   `internal/manager/` (sessions, WebRTC, transcodage, enregistrement).
+   `internal/manager/` (sessions, API, serveur RTSP, backchannel/talkback, TURN).
    Commencer par `graphify query|path|explain` ; lire ensuite les seules
    lignes localisées.
 3. Le simulateur `internal/netvue/netvuetest/` et les tests existants : ils

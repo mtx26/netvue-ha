@@ -44,12 +44,7 @@ func testRunSessionStopsAfterAuthentication(t *testing.T, result any, wantError 
 		return
 	}
 	defer tcp.Close()
-	rtspListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rtspListener.Close()
-	rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/netvue", rtspListener.Addr().(*net.TCPAddr).Port)
+	rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/netvue", freeLoopbackPort(t))
 
 	outcome := make(chan error, 1)
 	go func() {

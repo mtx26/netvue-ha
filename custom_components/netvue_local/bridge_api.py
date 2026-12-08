@@ -1,6 +1,7 @@
 """Loopback API client for the Netvue Bridge session manager."""
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
 from typing import NamedTuple
@@ -19,18 +20,11 @@ REQUEST_TIMEOUT = 5
 DISCOVERY_TIMEOUT = 30
 
 
-async def async_get_global_settings(hass: HomeAssistant) -> tuple[dict, dict]:
-    return (
-        await _async_get_settings(hass, "settings"),
-        await _async_get_settings(hass, "webrtc/config"),
-    )
-
-
-async def _async_get_settings(hass: HomeAssistant, path: str) -> dict:
+async def async_get_webrtc_config(hass: HomeAssistant) -> dict:
     session = async_get_clientsession(hass)
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.get(f"{API_URL}/{path}") as response:
+            async with session.get(f"{API_URL}/webrtc/config") as response:
                 if response.status != 200:
                     raise BridgeError(f"Bridge returned HTTP {response.status}")
                 try:
@@ -44,16 +38,6 @@ async def _async_get_settings(hass: HomeAssistant, path: str) -> dict:
         raise BridgeError("Cannot read local bridge settings") from exc
 
 
-async def async_set_global_settings(
-    hass: HomeAssistant, *, retention_days: float, storage_limit_gb: float
-) -> None:
-    hours = f"{retention_days * 24:.15f}".rstrip("0").rstrip(".")
-    await _async_put_settings(hass, "settings", {
-        "recording_retention": f"{hours}h",
-        "recording_limit_bytes": int(storage_limit_gb * 1024**3),
-    })
-
-
 async def async_set_webrtc_config(
     hass: HomeAssistant, *, enabled: bool, key_id: str, api_token: str | None = None
 ) -> None:
@@ -63,14 +47,10 @@ async def async_set_webrtc_config(
     }
     if api_token is not None:
         data["api_token"] = api_token
-    await _async_put_settings(hass, "webrtc/config", data)
-
-
-async def _async_put_settings(hass: HomeAssistant, path: str, data: dict) -> None:
     session = async_get_clientsession(hass)
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.put(f"{API_URL}/{path}", json=data) as response:
+            async with session.put(f"{API_URL}/webrtc/config", json=data) as response:
                 if response.status != 200:
                     raise BridgeError(f"Bridge returned HTTP {response.status}")
     except (ClientError, TimeoutError) as exc:
@@ -106,200 +86,8 @@ class CameraHealth(NamedTuple):
     reconnection_count: int
     downtime_seconds: float
     last_error: str | None
-
-
-class RecordingStatus(NamedTuple):
-    manual: bool
-    continuous: bool
-    active: bool
-    error: str | None = None
-
-
-class DetectionStatus(NamedTuple):
-    enabled: bool
-    state: str
-    detections: list[dict]
-    last_frame_at: float | None
-    last_event_at: float | None
-    metrics: dict[str, int | float | str | None] | None = None
-    zone_tracking: bool = False
-
-
-AI_API_URL = "http://127.0.0.1:8766/api/v1"
-
-
-def _detection_status(data) -> DetectionStatus:
-    if not isinstance(data, dict):
-        raise BridgeError("AI service returned invalid detection status")
-    if type(data.get("enabled")) is not bool:
-        raise BridgeError("AI service returned invalid detection status")
-    if not isinstance(data.get("state"), str):
-        raise BridgeError("AI service returned invalid detection status")
-    detections = data.get("detections")
-    if not isinstance(detections, list):
-        raise BridgeError("AI service returned invalid detection status")
-    if not all(isinstance(item, dict) for item in detections):
-        raise BridgeError("AI service returned invalid detection status")
-    last_frame = data.get("last_frame_at")
-    last_event = data.get("last_event_at")
-    metrics = data.get("metrics")
-    if metrics is not None and (
-        not isinstance(metrics, dict)
-        or not all(
-            isinstance(key, str)
-            and (value is None or type(value) in (int, float, str))
-            for key, value in metrics.items()
-        )
-    ):
-        raise BridgeError("AI service returned invalid detection metrics")
-    return DetectionStatus(
-        data["enabled"],
-        data["state"],
-        detections,
-        last_frame if type(last_frame) in (int, float) else None,
-        last_event if type(last_event) in (int, float) else None,
-        metrics,
-        data.get("zone_tracking") is True,
-    )
-
-
-async def async_get_detection_status(hass: HomeAssistant, stream_name: str) -> DetectionStatus:
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.get(
-                f"{AI_API_URL}/cameras/{quote(stream_name, safe='_')}/status"
-            ) as response:
-                if response.status == 404:
-                    return DetectionStatus(False, "not_configured", [], None, None)
-                if response.status != 200:
-                    raise BridgeError(f"AI service returned HTTP {response.status}")
-                try:
-                    data = await response.json()
-                except (ValueError, ClientError) as exc:
-                    raise BridgeError("AI service returned invalid detection JSON") from exc
-                return _detection_status(data)
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local AI service") from exc
-
-
-async def async_get_detection_rules(hass: HomeAssistant, stream_name: str) -> list[dict]:
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.get(
-                f"{AI_API_URL}/cameras/{quote(stream_name, safe='_')}/rules"
-            ) as response:
-                if response.status == 404:
-                    return []
-                if response.status != 200:
-                    raise BridgeError(f"AI service returned HTTP {response.status}")
-                data = await response.json()
-                rules = data.get("rules") if isinstance(data, dict) else None
-                return rules if isinstance(rules, list) else []
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local AI service") from exc
-
-
-async def async_set_detection_rules(
-    hass: HomeAssistant, stream_name: str, rules: list[dict]
-) -> list[dict]:
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.put(
-                f"{AI_API_URL}/cameras/{quote(stream_name, safe='_')}/rules",
-                json={"rules": rules},
-            ) as response:
-                if response.status != 200:
-                    raise BridgeError(f"AI service returned HTTP {response.status}")
-                data = await response.json()
-                result = data.get("rules") if isinstance(data, dict) else None
-                return result if isinstance(result, list) else []
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local AI service") from exc
-
-
-async def async_set_detection_enabled(
-    hass: HomeAssistant, stream_name: str, enabled: bool
-) -> DetectionStatus:
-    return await _async_update_detection(hass, stream_name, "enabled", {"enabled": enabled})
-
-
-async def async_set_detection_config(
-    hass: HomeAssistant,
-    stream_name: str,
-    *,
-    enabled: bool,
-    confidence: float,
-    fps: float,
-    confirmation_frames: int,
-    zones: dict[str, list[float] | dict],
-) -> DetectionStatus:
-    return await _async_update_detection(hass, stream_name, "config", {
-        "enabled": enabled,
-        "confidence": confidence,
-        "fps": fps,
-        "confirmation_frames": confirmation_frames,
-        "zones": zones,
-    })
-
-
-async def _async_update_detection(
-    hass: HomeAssistant, stream_name: str, path: str, data: dict
-) -> DetectionStatus:
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.put(
-                f"{AI_API_URL}/cameras/{quote(stream_name, safe='_')}/{path}", json=data,
-            ) as response:
-                if response.status not in (200, 404):
-                    raise BridgeError(f"AI service returned HTTP {response.status}")
-                try:
-                    data = await response.json()
-                except (ValueError, ClientError) as exc:
-                    raise BridgeError("AI service returned invalid detection JSON") from exc
-                if response.status == 404:
-                    raise BridgeError("AI service has no matching camera")
-                return _detection_status(data)
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local AI service") from exc
-
-
-async def async_get_detection_events(
-    hass: HomeAssistant, stream_name: str, since: str | None = None
-) -> list[dict]:
-    session = async_get_clientsession(hass)
-    params = {"since": since} if since else None
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.get(
-                f"{AI_API_URL}/cameras/{quote(stream_name, safe='_')}/events",
-                params=params,
-            ) as response:
-                if response.status == 404:
-                    return []
-                if response.status != 200:
-                    raise BridgeError(f"AI service returned HTTP {response.status}")
-                data = await response.json()
-                events = data.get("events") if isinstance(data, dict) else None
-                return events if isinstance(events, list) else []
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local AI service") from exc
-
-
-def _recording_status(data) -> RecordingStatus:
-    if not isinstance(data, dict):
-        raise BridgeError("Bridge returned invalid recording status")
-    if type(data.get("manual")) is not bool or type(data.get("continuous")) is not bool:
-        raise BridgeError("Bridge returned invalid recording status")
-    if type(data.get("active")) is not bool:
-        raise BridgeError("Bridge returned invalid recording status")
-    error = data.get("error")
-    if error is not None and not isinstance(error, str):
-        raise BridgeError("Bridge returned invalid recording status")
-    return RecordingStatus(data["manual"], data["continuous"], data["active"], error)
+    # Published frames per second; under 3, keyframes only. Absent from older bridges.
+    frame_rate: float = 0.0
 
 
 def _camera_metadata(data) -> CameraMetadata | None:
@@ -393,6 +181,7 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
     port = data.get("connection_port")
     health = data.get("health")
     if health is not None:
+        frame_rate = health.get("frame_rate", 0.0) if isinstance(health, dict) else None
         if (not isinstance(health, dict)
                 or health.get("state") not in (
                     "connected", "degraded", "reconnecting", "unavailable", "recovered"
@@ -405,11 +194,13 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
                 or not math.isfinite(health["downtime_seconds"])
                 or health["downtime_seconds"] < 0
                 or (health.get("last_error") is not None
-                    and not isinstance(health["last_error"], str))):
+                    and not isinstance(health["last_error"], str))
+                or type(frame_rate) not in (int, float)
+                or not math.isfinite(frame_rate) or frame_rate < 0):
             raise BridgeError("Bridge returned invalid camera health")
         health = CameraHealth(
             health["state"], health.get("last_frame_at"), health["reconnection_count"],
-            health["downtime_seconds"], health.get("last_error"),
+            health["downtime_seconds"], health.get("last_error"), float(frame_rate),
         )
     return SessionStatus(
         data["state"], data.get("error"), _camera_metadata(data.get("metadata")),
@@ -420,10 +211,14 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
 class ManagedCamera:
     """Reconcile one HA entry, without restarting an existing manager entry."""
 
-    def __init__(self, hass: HomeAssistant, host: str, stream_name: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, host: str, stream_name: str,
+        on_added: Callable[[], None] | None = None,
+    ) -> None:
         self.hass = hass
         self.host = host
         self.stream_name = stream_name
+        self._on_added = on_added
         self._state = _camera_state(hass, host)
         self._state.generation += 1
         self._generation = self._state.generation
@@ -465,6 +260,8 @@ class ManagedCamera:
                         result = await _camera_response(response, self.host, self.stream_name)
                         state.add_uncertain = False
                         _retain_uncertain_state(self.hass, self.host, state)
+                        if self._on_added is not None:
+                            self._on_added()
                         return result
             except (ClientError, TimeoutError) as exc:
                 raise BridgeError("Cannot reach the local bridge manager") from exc
@@ -487,37 +284,6 @@ class ManagedCamera:
                         return await _camera_response(response, self.host, self.stream_name)
             except (ClientError, TimeoutError) as exc:
                 raise BridgeError("Cannot reach the local bridge manager") from exc
-
-    async def async_recording_status(self) -> RecordingStatus:
-        return await self._async_recording_request("GET")
-
-    async def async_set_recording(self, enabled: bool) -> RecordingStatus:
-        return await self._async_recording_request("POST", "/start" if enabled else "/stop")
-
-    async def async_set_continuous_recording(self, enabled: bool) -> RecordingStatus:
-        return await self._async_recording_request("PUT", "/continuous", {"enabled": enabled})
-
-    async def _async_recording_request(
-        self, method: str, path: str = "", data: dict | None = None
-    ) -> RecordingStatus:
-        session = async_get_clientsession(self.hass)
-        try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with session.request(
-                    method, f"{API_URL}/cameras/{quote(self.host, safe='.')}/recording{path}",
-                    json=data,
-                ) as response:
-                    if method == "GET" and response.status == 404:
-                        return RecordingStatus(False, False, False)
-                    if response.status != 200:
-                        raise BridgeError(f"Bridge returned HTTP {response.status}")
-                    try:
-                        data = await response.json()
-                    except (ValueError, ClientError) as exc:
-                        raise BridgeError("Bridge returned invalid recording JSON") from exc
-                    return _recording_status(data)
-        except (ClientError, TimeoutError) as exc:
-            raise BridgeError("Cannot reach the local bridge manager") from exc
 
 
 async def async_stop_camera(hass: HomeAssistant, host: str) -> None:

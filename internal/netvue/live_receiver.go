@@ -8,6 +8,21 @@ import (
 	"log/slog"
 	"net"
 	"time"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+)
+
+// After about 12 s of congestion the camera sends only IDRs, about one per
+// 1.2 s, until the next LIVE request (phase 71). A healthy stream, even of a
+// static scene, has P frames between IDRs; three IDRs in a row over this delay
+// excludes the burst of IDRs of an AUTO resolution change. A variable so tests
+// can shorten it.
+var keyframeOnlyDelay = 2 * time.Second
+
+const (
+	keyframeOnlyCount = 3
+	// Re-selections tried before leaving the session to the supervisor.
+	maxReselections = 2
 )
 
 type liveReceiver struct {
@@ -25,6 +40,7 @@ type liveReceiver struct {
 	talkComplete    bool
 	channelReady    bool
 	audioRequested  bool
+	quality         int
 	audioFallback   bool
 	audioDirection  bool
 	audioDisabled   bool
@@ -39,6 +55,10 @@ type liveReceiver struct {
 	startupDeadline time.Time
 	observe         func(SessionEvent)
 	lastObserved    time.Time
+	observedFrames  uint64
+	keyframesAlone  int // consecutive IDR access units without a P frame
+	aloneSince      time.Time
+	reselections    int // since the last P frame
 }
 
 func (receiver *liveReceiver) finishTalk(resultErr *error) {
@@ -208,6 +228,13 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 			))
 		}
 		if result != 0 {
+			if receiver.reselections > 0 {
+				// A camera that refuses the re-selection keeps the supervisor's retries.
+				return atStage("LIVE response", withReason(
+					"re-selection rejected",
+					fmt.Errorf("%w: LIVE re-selection rejected, result_code=%d", ErrStreamInterrupted, result),
+				))
+			}
 			if receiver.talk != nil {
 				return talkFailure(
 					"LIVE audio selection rejected",
@@ -215,7 +242,7 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 				)
 			}
 			if receiver.audioRequested && !receiver.audioFallback {
-				if err := sendLiveRequestChannels(receiver.ctx, receiver.writer, false); err != nil {
+				if err := sendLiveRequestChannels(receiver.ctx, receiver.writer, false, receiver.quality); err != nil {
 					return atStage("LIVE request", err)
 				}
 				receiver.audioRequested = false
@@ -330,7 +357,6 @@ func (receiver *liveReceiver) handleAudio(audio audioFrame) error {
 	if before > 0 && receiver.publisher.CurrentPublicationFrames() == 0 {
 		receiver.startupDeadline = time.Now().Add(receiver.startupTimeout)
 		receiver.lastPublished = time.Time{}
-		receiver.publisher.SetStartupDeadline(receiver.startupDeadline)
 	}
 	return nil
 }
@@ -354,11 +380,6 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 	receiver.lastAccessUnit = frame.accessUnit
 	beforeGeneration := receiver.publisher.Generation()
 	before := receiver.publisher.CurrentPublicationFrames()
-	startDeadline := receiver.startupDeadline
-	if before > 0 {
-		startDeadline = time.Now().Add(receiver.startupTimeout)
-	}
-	receiver.publisher.SetStartupDeadline(startDeadline)
 	if err := receiver.publisher.Push(frame.accessUnit, frame.timestamp); err != nil {
 		if contextError(receiver.ctx) != nil {
 			return false, nil
@@ -376,6 +397,9 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 	}
 
 	now = time.Now()
+	if err := receiver.restoreDeltaFrames(frame, now); err != nil {
+		return false, err
+	}
 	receiver.lastVideo = now
 	current := receiver.publisher.CurrentPublicationFrames()
 	generationChanged := receiver.publisher.Generation() != beforeGeneration
@@ -388,8 +412,13 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 		if generationChanged || current > before {
 			receiver.lastPublished = now
 			if receiver.observe != nil && (receiver.lastObserved.IsZero() || now.Sub(receiver.lastObserved) >= time.Second) {
-				receiver.observe(SessionEvent{FrameAt: now})
-				receiver.lastObserved = now
+				event := SessionEvent{FrameAt: now}
+				frames := receiver.publisher.PublishedFrames()
+				if !receiver.lastObserved.IsZero() {
+					event.FrameRate = float64(frames-receiver.observedFrames) / now.Sub(receiver.lastObserved).Seconds()
+				}
+				receiver.observe(event)
+				receiver.lastObserved, receiver.observedFrames = now, frames
 			}
 		}
 		if !receiver.lastPublished.IsZero() &&
@@ -413,6 +442,49 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// restoreDeltaFrames repeats the same LIVE request when the camera sends
+// keyframes only; it then resumes normal video within a second (phase 72).
+// Repeated failure ends the session, so the supervisor reconnects.
+// No Q5 follows: P=[1] would end an active talkback.
+func (receiver *liveReceiver) restoreDeltaFrames(frame videoFrame, now time.Time) error {
+	var accessUnit h264.AnnexB
+	if accessUnit.Unmarshal(frame.accessUnit) != nil {
+		return nil
+	}
+	info, err := inspectH264AccessUnit(accessUnit, nil, nil)
+	if err != nil || !info.hasVCL {
+		return nil
+	}
+	if !info.hasIDR {
+		receiver.keyframesAlone, receiver.reselections = 0, 0
+		return nil
+	}
+	if receiver.keyframesAlone == 0 {
+		receiver.aloneSince = now
+	}
+	receiver.keyframesAlone++
+	if receiver.keyframesAlone < keyframeOnlyCount || now.Sub(receiver.aloneSince) < keyframeOnlyDelay {
+		return nil
+	}
+	if receiver.reselections == maxReselections {
+		return atStage("H.264", withReason(
+			"keyframes only after LIVE re-selection",
+			fmt.Errorf("%w: no P frame after LIVE re-selection", ErrStreamInterrupted),
+		))
+	}
+	slog.Warn("Netvue camera sends keyframes only; repeating LIVE request",
+		"attempt", receiver.reselections+1)
+	if err := sendLiveRequestChannels(receiver.ctx, receiver.writer, receiver.audioRequested, receiver.quality); err != nil {
+		if contextError(receiver.ctx) != nil {
+			return nil
+		}
+		return atStage("LIVE request", err)
+	}
+	receiver.reselections++
+	receiver.keyframesAlone = 0
+	return nil
 }
 
 func (receiver *liveReceiver) startTalkbackIfReady() {

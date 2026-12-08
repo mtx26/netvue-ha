@@ -77,7 +77,7 @@ test("settings select a configured camera without an entity and save its new add
   ]);
   assert.equal(panel._select.value, "entry-offline");
   assert.equal(panel._entryId, "entry-offline");
-  assert.equal(panel._entityId, null);
+  assert.deepEqual(panel._buttons.map(({ textContent }) => textContent), ["Caméra", "Paramètres globaux"]);
   panel._inputs.get("host").value = "192.168.1.2";
   await panel._submit();
   assert.ok(calls.some(({ method, path, body }) =>
@@ -107,17 +107,4 @@ test("a late camera list is ignored after the panel disconnects", async () => {
   resolve([{ entry_id: "late", title: "Late" }]);
   await tick();
   assert.equal(panel._entries, null);
-});
-
-test("zone preview reports an unavailable image without an entity", async () => {
-  const Editor = customElements.get("netvue-detection-zone-editor");
-  const editor = new Editor();
-  editor._entityId = null;
-  editor._t = (key) => key;
-  editor._stage = new Element();
-  editor._status = new Element();
-  editor._hass = { callWS() { throw new Error("unexpected request"); } };
-  await editor._loadPreview();
-  assert.equal(editor._stage.hidden, true);
-  assert.equal(editor._status.textContent, "zoneImageError");
 });

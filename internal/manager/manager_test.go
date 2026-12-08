@@ -86,10 +86,10 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	firstDone, secondDone := first.done, second.done
 	manager.mu.RUnlock()
 	now := time.Now()
-	manager.observeSession(first, firstDone, netvue.SessionEvent{FrameAt: now.Add(-15 * time.Second)})
-	manager.observeSession(second, secondDone, netvue.SessionEvent{FrameAt: now})
+	manager.observeSession(first, firstDone, netvue.SessionEvent{FrameAt: now.Add(-15 * time.Second), FrameRate: 12.5})
+	manager.observeSession(second, secondDone, netvue.SessionEvent{FrameAt: now, FrameRate: 0.8})
 	camera, _ := manager.Camera(first.Host)
-	if camera.Health.State != "degraded" || camera.Health.DowntimeSeconds < 15 {
+	if camera.Health.State != "degraded" || camera.Health.DowntimeSeconds < 15 || camera.Health.FrameRate != 0 {
 		t.Fatalf("stalled camera = %+v", camera.Health)
 	}
 	for range 3 {
@@ -98,7 +98,9 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	camera, _ = manager.Camera(first.Host)
 	other, _ := manager.Camera(second.Host)
 	if camera.Health.State != "unavailable" || camera.Health.ReconnectionCount != 3 ||
-		camera.Health.LastError != "Connection error" || other.Health.State != "connected" {
+		camera.Health.LastError != "Connection error" || camera.Health.FrameRate != 0 ||
+		other.Health.State != "connected" ||
+		other.Health.FrameRate != 0.8 {
 		t.Fatalf("health after retries = %+v; other camera = %+v", camera.Health, other.Health)
 	}
 	manager.observeSession(first, firstDone, netvue.SessionEvent{FrameAt: time.Now()})
@@ -110,6 +112,49 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	camera, _ = manager.Camera(first.Host)
 	if camera.Health.LastError != "Connection error" || camera.Health.ReconnectionCount != 3 {
 		t.Fatalf("obsolete callback changed health: %+v", camera.Health)
+	}
+}
+
+func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
+	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return nil
+	})
+	previous := subStreamRetryDelay
+	subStreamRetryDelay = time.Millisecond
+	t.Cleanup(func() { subStreamRetryDelay = previous })
+	started, stopped := make(chan string, 1), make(chan struct{})
+	attempts := 0
+	manager.runSubStream = func(ctx context.Context, _, _, rtspURL string) error {
+		if attempts++; attempts == 1 {
+			// An error the supervisor does not retry must not end the sub-stream for good.
+			return netvue.ErrProtocol
+		}
+		started <- rtspURL
+		<-ctx.Done()
+		close(stopped)
+		return nil
+	}
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera_sd"); !errors.Is(err, ErrInvalidCamera) {
+		t.Fatalf("reserved sub-stream name error = %v", err)
+	}
+	camera, _, err := manager.AddCamera("192.168.10.20", "camera")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url := <-started; url != camera.RTSPURL+"_sd" {
+		t.Fatalf("sub-stream URL = %q", url)
+	}
+	if current, _ := manager.Camera(camera.Host); current.State != stateSupervising {
+		t.Fatalf("sub-stream failure changed the camera state to %q", current.State)
+	}
+	if _, err := manager.StopCamera(context.Background(), camera.Host); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("camera reported stopped while its sub-stream was still running")
 	}
 }
 
@@ -885,7 +930,7 @@ func TestRunStopsControlAPIWhenContextIsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
-		result <- Run(ctx, "192.168.10.2", address)
+		result <- run(ctx, "192.168.10.2", address, "127.0.0.1:0")
 	}()
 
 	deadline := time.Now().Add(time.Second)
@@ -908,6 +953,39 @@ func TestRunStopsControlAPIWhenContextIsCanceled(t *testing.T) {
 	}
 	cancel()
 	t.Fatal("control API did not start")
+}
+
+// During a stack update the previous bridge may still hold the RTSP port.
+func TestRunWaitsForTheRTSPPortThenGivesUp(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := rtspListenRetry
+	rtspListenRetry = 1500 * time.Millisecond
+	t.Cleanup(func() { rtspListenRetry = previous })
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := free.Addr().String()
+	_ = free.Close()
+	started := time.Now()
+	err = run(context.Background(), "192.168.10.2", api, busy.Addr().String())
+	if err == nil || time.Since(started) < time.Second {
+		t.Fatalf("run() = %v after %v, want an error after retrying", err, time.Since(started))
+	}
+	// Freed in time: the bridge starts.
+	address := busy.Addr().String()
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		_ = busy.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := run(ctx, "192.168.10.2", api, address); err != nil {
+		t.Fatalf("run() after the port was freed = %v", err)
+	}
 }
 
 func newTestManager(t *testing.T, runner sessionRunner) *Manager {

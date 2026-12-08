@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIMITS, NetvueConnection } from "../../custom_components/netvue_local/frontend/connection.js";
+import { defaultGetUserMedia, LIMITS, NetvueConnection } from "../../custom_components/netvue_local/frontend/connection.js";
+import { MIC_CONSTRAINTS } from "../../custom_components/netvue_local/frontend/ptt.js";
+import { createSignalling } from "../../custom_components/netvue_local/frontend/signalling.js";
 import { connectionOptions, fakeStream, fakeTrack, flush } from "./helpers.mjs";
 
 async function started(extra) {
@@ -19,18 +21,56 @@ async function negotiated(extra) {
   return ctx;
 }
 
-test("the offer is one video recvonly, one audio sendrecv and the netvue-ptt channel", async () => {
-  const { pc, signalling } = await started();
+test("one offer: video recvonly and one sendrecv audio for camera sound and microphone, no channel", async () => {
+  const { pc, signalling, conn, events } = await started();
   assert.deepEqual(pc.transceivers.map((t) => [t.kind, t.init.direction]), [
     ["video", "recvonly"],
     ["audio", "sendrecv"],
   ]);
-  assert.equal(pc.channels.length, 1);
-  assert.equal(pc.channels[0].label, "netvue-ptt");
-  assert.deepEqual(pc.channels[0].init, { ordered: true });
+  assert.equal(pc.channels.length, 0);
+  assert.deepEqual(events.ptt, [conn.ptt]);
+  assert.equal(typeof pc.ontrack, "function");
   assert.equal(signalling.offers.length, 1);
   assert.equal(signalling.last.sdp, "v=0 offer");
   assert.equal(signalling.last.entity, "camera.test");
+});
+
+test("signalling uses only HA's camera/webrtc commands", async () => {
+  const sent = [];
+  const hass = {
+    callWS: async (message) => sent.push(message),
+    connection: { subscribeMessage: async (callback, message) => sent.push(message) },
+  };
+  const signalling = createSignalling(() => hass);
+  await signalling.getClientConfig("camera.test");
+  await signalling.offer("camera.test", "v=0", () => {});
+  await signalling.addCandidate("camera.test", "S1", { candidate: "c" });
+  assert.deepEqual(sent, [
+    { type: "camera/webrtc/get_client_config", entity_id: "camera.test" },
+    { type: "camera/webrtc/offer", entity_id: "camera.test", offer: "v=0" },
+    { type: "camera/webrtc/candidate", entity_id: "camera.test", session_id: "S1", candidate: { candidate: "c" } },
+  ]);
+});
+
+test("the default microphone uses the talk constraints and reports an insecure context", async () => {
+  const originals = ["navigator", "isSecureContext"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const install = (name, value) => Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  try {
+    let constraints;
+    install("navigator", { mediaDevices: { getUserMedia: async (c) => (constraints = c) } });
+    await defaultGetUserMedia();
+    assert.equal(constraints, MIC_CONSTRAINTS);
+    install("navigator", {});
+    install("isSecureContext", false);
+    await assert.rejects(defaultGetUserMedia(), { name: "InsecureContext" });
+    install("isSecureContext", true);
+    await assert.rejects(defaultGetUserMedia(), { name: "NotSupportedError" });
+  } finally {
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
 });
 
 test("local candidates before the session event are buffered then sent; end-of-candidates is ignored", async () => {
@@ -120,18 +160,17 @@ test("tracks build one stream that is delivered once", async () => {
   assert.equal(events.streams[0].getTracks().length, 2);
 });
 
-test("live is reported once ICE connects and the connection never renegotiates across many PTT cycles", async () => {
+test("live is reported once ICE connects and push-to-talk never renegotiates nor touches the received stream", async () => {
   const { pc, events, mic, signalling, clock } = await negotiated();
   pc.ontrack({ track: fakeTrack("v") });
   const stream = events.streams[0];
   pc.setState("connected");
   assert.equal(events.live, 1);
-  const channel = pc.channels[0];
-  channel.serverSend({ t: "state", state: "listening", id: 0 });
+  const mics = [];
   for (let i = 1; i <= 30; i++) {
     assert.equal(events.ptt[0].press(), true);
-    channel.serverSend({ t: "state", state: "speaking", id: i });
-    mic.calls[i - 1].resolve(fakeStream(fakeTrack(`m${i}`)));
+    mics.push(fakeTrack(`m${i}`));
+    mic.calls[i - 1].resolve(fakeStream(mics.at(-1)));
     await flush();
     clock.advance(1200);
     events.ptt[0].release();
@@ -141,11 +180,10 @@ test("live is reported once ICE connects and the connection never renegotiates a
   assert.equal(signalling.offers.length, 1);
   assert.equal(pc.remoteDescriptions.length, 1);
   assert.equal(pc.closed, false);
-  assert.equal(events.streams.length, 1);
-  assert.equal(events.streams[0], stream);
   assert.equal(events.failed.length, 0);
-  assert.deepEqual(pc.transceivers.map((t) => t.init.direction), ["recvonly", "sendrecv"]);
-  assert.equal(channel.messages("start").length, 30);
+  assert.deepEqual(events.streams, [stream]);
+  assert.deepEqual(pc.sender.calls, mics.flatMap((t) => [t.id, null]));
+  assert.ok(mics.every((t) => t.stopped));
 });
 
 test("failure paths report a recoverable error and close first", async () => {
@@ -180,15 +218,30 @@ test("a delayed answer leaves the ICE connection its full deadline", async () =>
   conn.close();
 });
 
-test("busy is not recoverable", async () => {
-  const ctx = await started();
-  ctx.signalling.last.emit({ type: "error", code: "netvue_webrtc_busy", message: "x" });
-  assert.equal(ctx.events.failed[0].recoverable, false);
+test("HA WebRTC errors are retried, an unknown command is not", async () => {
+  for (const [code, recoverable] of [
+    ["webrtc_offer_failed", true],
+    ["webrtc_get_client_config_failed", true],
+    ["unknown_command", false],
+  ]) {
+    const ctx = await started();
+    ctx.signalling.last.emit({ type: "error", code, message: "x" });
+    assert.equal(ctx.events.failed[0].recoverable, recoverable, code);
+  }
+  const config = connectionOptions();
+  config.signalling.failConfig = { code: "webrtc_get_client_config_failed", message: "go2rtc" };
+  await new NetvueConnection(config.options).start();
+  assert.equal(config.events.failed[0].recoverable, true);
 });
 
-test("subscription rejection of an unavailable entity is fatal, a lost connection is not", async () => {
+test("subscription rejection of an unknown entity is fatal, HA WebRTC errors and a lost connection are not", async () => {
+  const starting = connectionOptions();
+  starting.signalling.rejectOffer = { code: "webrtc_offer_failed", message: "go2rtc not ready" };
+  await new NetvueConnection(starting.options).start();
+  await flush();
+  assert.equal(starting.events.failed[0].recoverable, true);
   const fatal = connectionOptions();
-  fatal.signalling.rejectOffer = { code: "webrtc_offer_failed", message: "nope" };
+  fatal.signalling.rejectOffer = { code: "not_found", message: "nope" };
   await new NetvueConnection(fatal.options).start();
   await flush();
   assert.equal(fatal.events.failed[0].recoverable, false);
@@ -243,12 +296,26 @@ test("a video that does not advance for 10 s is a stall; progress or a hidden pa
   assert.equal(ctx.events.failed[0].code, "stalled");
 });
 
-test("close tears everything down: unsubscribe, pc, timers, mic, listeners", async () => {
+test("a connection lost while talking stops the microphone and ends the press", async () => {
   const ctx = await negotiated();
   ctx.pc.setState("connected");
-  ctx.pc.ontrack({ track: fakeTrack("v") });
-  const channel = ctx.pc.channels[0];
-  channel.serverSend({ t: "state", state: "listening", id: 0 });
+  ctx.conn.ptt.press();
+  const track = fakeTrack("m");
+  ctx.mic.calls[0].resolve(fakeStream(track));
+  await flush();
+  ctx.pc.setState("failed");
+  assert.equal(ctx.events.failed[0].code, "ice_failed");
+  assert.equal(track.stopped, true);
+  assert.equal(ctx.pc.sender.calls.at(-1), null);
+  assert.equal(ctx.events.pttChanges.at(-1).pressed, false);
+  assert.equal(ctx.conn.ptt.press(), false);
+});
+
+test("close tears everything down: unsubscribe, pc, timers, received tracks and microphone", async () => {
+  const ctx = await negotiated();
+  ctx.pc.setState("connected");
+  const received = fakeTrack("v");
+  ctx.pc.ontrack({ track: received });
   ctx.conn.ptt.press();
   const track = fakeTrack("m");
   ctx.mic.calls[0].resolve(fakeStream(track));
@@ -258,8 +325,9 @@ test("close tears everything down: unsubscribe, pc, timers, mic, listeners", asy
   assert.equal(ctx.signalling.unsubscribed, 1);
   assert.equal(ctx.pc.closed, true);
   assert.equal(ctx.pc.onicecandidate, null);
+  assert.equal(ctx.pc.ontrack, null);
+  assert.equal(received.stopped, true);
   assert.equal(track.stopped, true);
-  assert.equal(channel.listenerCount, 0);
   assert.equal(ctx.clock.pending, 0);
   ctx.conn.close();
   assert.equal(ctx.signalling.unsubscribed, 1);

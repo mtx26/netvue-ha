@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -25,17 +24,19 @@ func simulatorContext(t *testing.T, limit time.Duration) context.Context {
 
 // runContinuousAsync runs the production supervisor against a camera and
 // stops it, waiting for its exit, at cleanup.
-func runContinuousAsync(t *testing.T, target, rtspURL string) context.CancelFunc {
-	return runContinuousObservedAsync(t, target, rtspURL, nil)
+func runContinuousAsync(t *testing.T, target string, output RTSPOutput) context.CancelFunc {
+	return runContinuousObservedAsync(t, target, output, nil)
 }
 
 func runContinuousObservedAsync(
-	t *testing.T, target, rtspURL string, observe func(SessionEvent),
+	t *testing.T, target string, output RTSPOutput, observe func(SessionEvent),
 ) context.CancelFunc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- RunContinuousObserved(ctx, "127.0.0.1", target, rtspURL, nil, nil, observe) }()
+	go func() {
+		done <- RunContinuousObserved(ctx, "127.0.0.1", target, output, nil, nil, observe, QualityAuto)
+	}()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -91,6 +92,28 @@ func waitForVideo(t *testing.T, ffmpeg, url string, width, height int, red bool)
 	t.Fatalf("video %dx%d was not published before the deadline: %v", width, height, lastErr)
 }
 
+// waitForPublication waits until path is published by a stream other than previous.
+func waitForPublication(t *testing.T, server *RTSPServer, path string, previous *gortsplib.ServerStream) *gortsplib.ServerStream {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if published := server.path(path); published != nil && published.stream != previous {
+			return published.stream
+		}
+	}
+	t.Fatalf("RTSP path %s was not published", path)
+	return nil
+}
+
+func freeLoopbackPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
 // Each fault must produce a diagnostic error before RunSession's deadline.
 func TestSimulatorFaultsStopRunSession(t *testing.T) {
 	faults := []struct{ stage, fault string }{
@@ -110,14 +133,9 @@ func TestSimulatorFaultsStopRunSession(t *testing.T) {
 			if err := camera.FailNext(f.stage, f.fault); err != nil {
 				t.Fatal(err)
 			}
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/netvue", listener.Addr().(*net.TCPAddr).Port)
+			rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/netvue", freeLoopbackPort(t))
 			ctx := simulatorContext(t, 10*time.Second)
-			err = RunSession(ctx, "127.0.0.1", camera.Host(), rtspURL, 5*time.Second)
+			err := RunSession(ctx, "127.0.0.1", camera.Host(), rtspURL, 5*time.Second)
 			if err == nil {
 				t.Fatal("RunSession succeeded despite the injected camera fault")
 			}
@@ -175,20 +193,11 @@ func TestReconnectRediscoveryAfterCachedAuthenticationRejection(t *testing.T) {
 }
 
 func TestSupervisorRepublishesAfterDisconnectWhenDiscoveryIsLost(t *testing.T) {
-	handler := &publisherTestRTSPHandler{
-		recorded: make(chan struct{}, 4),
-		closed:   make(chan struct{}, 4),
-	}
-	server := &gortsplib.Server{Handler: handler, RTSPAddress: "127.0.0.1:0"}
-	handler.server = server
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(server.Close)
-	url := fmt.Sprintf("rtsp://127.0.0.1:%d/sim", server.NetListener().Addr().(*net.TCPAddr).Port)
+	server, _ := startTestRTSPServer(t)
 	sim := netvuetest.Start(t, netvuetest.Options{Host: netvuetest.AllocHost(simulatorGroup)})
 	events := make(chan SessionEvent, 32)
-	stop := runContinuousObservedAsync(t, sim.Host(), url, func(event SessionEvent) {
+	output := RTSPOutput{Server: server, Path: "/sim"}
+	stop := runContinuousObservedAsync(t, sim.Host(), output, func(event SessionEvent) {
 		select {
 		case events <- event:
 		default:
@@ -200,7 +209,7 @@ func TestSupervisorRepublishesAfterDisconnectWhenDiscoveryIsLost(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waitForPublisherRecord(t, handler.recorded, 1)
+	first := waitForPublication(t, server, output.Path, nil)
 	sim.DropDiscoveryReplies(true)
 	sim.Drop()
 	if err := sim.Wait(ctx, "reconnected video", func(s netvuetest.Snapshot) bool {
@@ -208,7 +217,7 @@ func TestSupervisorRepublishesAfterDisconnectWhenDiscoveryIsLost(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waitForPublisherRecord(t, handler.recorded, 2)
+	waitForPublication(t, server, output.Path, first)
 	var firstFrame, failure, resumed bool
 	for !resumed {
 		select {
@@ -229,19 +238,9 @@ func TestSupervisorRepublishesAfterDisconnectWhenDiscoveryIsLost(t *testing.T) {
 	stop()
 }
 
-// The supervisor sends discovery, authentication, LIVE, H.264 and AAC to MediaMTX.
 func TestSupervisorRediscoveriesAfterCameraRestartChangesPort(t *testing.T) {
-	handler := &publisherTestRTSPHandler{
-		recorded: make(chan struct{}, 4),
-		closed:   make(chan struct{}, 4),
-	}
-	server := &gortsplib.Server{Handler: handler, RTSPAddress: "127.0.0.1:0"}
-	handler.server = server
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(server.Close)
-	url := fmt.Sprintf("rtsp://127.0.0.1:%d/sim", server.NetListener().Addr().(*net.TCPAddr).Port)
+	server, _ := startTestRTSPServer(t)
+	output := RTSPOutput{Server: server, Path: "/sim"}
 	host := netvuetest.AllocHost(simulatorGroup)
 	first := netvuetest.Start(t, netvuetest.Options{Host: host})
 	firstPort := first.Port()
@@ -257,8 +256,8 @@ func TestSupervisorRediscoveriesAfterCameraRestartChangesPort(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- RunContinuousObserved(ctx, "127.0.0.1", host, url, nil,
-			func(result DiscoveryResult) { discoveries <- result }, nil)
+		done <- RunContinuousObserved(ctx, "127.0.0.1", host, output, nil,
+			func(result DiscoveryResult) { discoveries <- result }, nil, QualityAuto)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -271,7 +270,7 @@ func TestSupervisorRediscoveriesAfterCameraRestartChangesPort(t *testing.T) {
 			t.Error("supervisor did not stop")
 		}
 	})
-	waitForPublisherRecord(t, handler.recorded, 1)
+	published := waitForPublication(t, server, output.Path, nil)
 	first.Close()
 	second := netvuetest.Start(t, netvuetest.Options{Host: host, TCPPort: newPort})
 	restartCtx := simulatorContext(t, 12*time.Second)
@@ -280,7 +279,7 @@ func TestSupervisorRediscoveriesAfterCameraRestartChangesPort(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waitForPublisherRecord(t, handler.recorded, 2)
+	waitForPublication(t, server, output.Path, published)
 	if got := <-discoveries; got.ConnectionPort != firstPort {
 		t.Fatalf("initial discovery port = %d, want %d", got.ConnectionPort, firstPort)
 	}
@@ -296,10 +295,10 @@ func TestSupervisorRediscoveriesAfterCameraRestartChangesPort(t *testing.T) {
 
 // Separate FFmpeg readers check reconnect and resolution changes.
 func TestSimulatorPublishesDecodableAudioVideoAcrossReconnects(t *testing.T) {
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
-	port := startMediaMTX(t, mediamtx, filepath.Join(t.TempDir(), "mediamtx.yml"))
-	url := fmt.Sprintf("rtsp://127.0.0.1:%d/sim", port)
+	server, address := startTestRTSPServer(t)
+	output := RTSPOutput{Server: server, Path: "/sim"}
+	url := address + output.Path
 
 	tone, err := netvuetest.ToneADTS(ffmpeg, 8000, 440, 2*time.Second)
 	if err != nil {
@@ -309,7 +308,7 @@ func TestSimulatorPublishesDecodableAudioVideoAcrossReconnects(t *testing.T) {
 		Host: netvuetest.AllocHost(simulatorGroup), Audio: true, AudioFrames: tone,
 		Video: netvuetest.SolidH264(160, 96, 255, 0, 0, 10),
 	})
-	stop := runContinuousAsync(t, camera.Host(), url)
+	stop := runContinuousAsync(t, camera.Host(), output)
 
 	ctx := simulatorContext(t, 60*time.Second)
 	streaming := func(s netvuetest.Snapshot) bool { return s.Streaming == 1 && s.VideoFrames >= 5 }

@@ -1,7 +1,7 @@
 // Package e2e runs the real netvue-bridge binary against simulated Netvue
-// cameras, a real MediaMTX and independent readers (ffmpeg, a pion WebRTC
-// client). It needs ffmpeg and mediamtx; see netvuetest.RequireIntegration
-// for the NETVUE_REQUIRE_INTEGRATION=1 behaviour.
+// cameras and independent readers (ffmpeg, RTSP clients). It needs ffmpeg;
+// see netvuetest.RequireIntegration for the NETVUE_REQUIRE_INTEGRATION=1
+// behaviour.
 package e2e
 
 import (
@@ -29,7 +29,7 @@ import (
 // Loopback group of this package's simulated cameras.
 const group = 22
 
-// The manager publishes to a fixed RTSP address (defaultRTSPAddress).
+// The bridge serves its streams at a fixed RTSP address (defaultRTSPAddress).
 const rtspAddress = "127.0.0.1:8554"
 
 var (
@@ -108,7 +108,7 @@ func TestBridgeBinaryUsesPrebuiltWithoutGo(t *testing.T) {
 	}
 }
 
-// Stack is MediaMTX plus one netvue-bridge process, with the control API.
+// Stack is one netvue-bridge process with its control API.
 type Stack struct {
 	API    string
 	FFmpeg string
@@ -331,12 +331,10 @@ func waitTCP(t *testing.T, address string) {
 	}
 }
 
-// StartStack launches MediaMTX on the fixed publish address and the bridge's
-// control API on an ephemeral port. Missing tools or a busy 8554 follow
-// NETVUE_REQUIRE_INTEGRATION.
+// StartStack launches the bridge with its control API on an ephemeral port.
+// A missing ffmpeg or a busy RTSP address follows NETVUE_REQUIRE_INTEGRATION.
 func StartStack(t *testing.T) *Stack {
 	t.Helper()
-	mediamtx := netvuetest.Executable(t, "NETVUE_TEST_MEDIAMTX", "mediamtx")
 	ffmpeg := netvuetest.Executable(t, "NETVUE_TEST_FFMPEG", "ffmpeg")
 	if l, err := net.Listen("tcp4", rtspAddress); err != nil {
 		netvuetest.RequireIntegration(t, "%s is busy: %v", rtspAddress, err)
@@ -345,33 +343,6 @@ func StartStack(t *testing.T) *Stack {
 	}
 	bridge := bridgeBinary(t)
 
-	config := filepath.Join(t.TempDir(), "mediamtx.yml")
-	yml := `logLevel: error
-rtsp: true
-rtspAddress: ` + rtspAddress + `
-rtspTransports: [tcp]
-rtspEncryption: "no"
-rtmp: false
-hls: false
-webrtc: false
-srt: false
-moq: false
-api: false
-metrics: false
-pprof: false
-playback: false
-pathDefaults:
-  record: false
-  overridePublisher: false
-paths:
-  all_others:
-`
-	if err := os.WriteFile(config, []byte(yml), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	startProcess(t, "mediamtx", nil, mediamtx, config)
-	waitTCP(t, rtspAddress)
-
 	api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	path := os.Getenv("PATH") + string(os.PathListSeparator) + filepath.Dir(ffmpeg)
 	startProcess(t, "netvue-bridge", []string{
@@ -379,6 +350,7 @@ paths:
 		"GORACE=" + os.Getenv("GORACE") + " log_path=stderr",
 	}, bridge, "serve", "--source", "127.0.0.1", "--listen", api)
 	waitTCP(t, api)
+	waitTCP(t, rtspAddress)
 	return &Stack{API: "http://" + api, FFmpeg: ffmpeg}
 }
 

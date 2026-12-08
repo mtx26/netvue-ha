@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/bluenviron/gortsplib/v5/pkg/base"
 )
 
 type testNetworkError struct{}
@@ -77,41 +75,6 @@ func TestRetryableSessionErrorRecognizesRTSPNetworkCause(t *testing.T) {
 	}
 }
 
-func TestRTSPStartupErrorClassifiesResponseStatus(t *testing.T) {
-	cause := errors.New("RTSP response rejected request")
-	tests := []struct {
-		name       string
-		status     base.StatusCode
-		retryable  bool
-		videoFatal bool
-	}{
-		{name: "internal server error", status: base.StatusInternalServerError, videoFatal: true},
-		{name: "not implemented", status: base.StatusNotImplemented, videoFatal: true},
-		{name: "bad gateway", status: base.StatusBadGateway, videoFatal: true},
-		{name: "service unavailable", status: base.StatusServiceUnavailable, retryable: true},
-		{name: "gateway timeout", status: base.StatusGatewayTimeout, videoFatal: true},
-		{name: "RTSP version not supported", status: base.StatusRTSPVersionNotSupported, videoFatal: true},
-		{name: "unknown server error", status: 599, videoFatal: true},
-		{name: "bad request", status: 400, videoFatal: true},
-		{name: "unauthorized", status: base.StatusUnauthorized, videoFatal: true},
-		{name: "forbidden", status: base.StatusForbidden, videoFatal: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			err := rtspStartupError("ANNOUNCE", &base.Response{StatusCode: test.status}, cause)
-			if got := retryableSessionError(err); got != test.retryable {
-				t.Fatalf("retryableSessionError() = %v, want %v", got, test.retryable)
-			}
-			if got := errors.Is(err, ErrVideoFatal); got != test.videoFatal {
-				t.Fatalf("errors.Is(ErrVideoFatal) = %v, want %v", got, test.videoFatal)
-			}
-			if !errors.Is(err, cause) {
-				t.Fatal("RTSP startup error did not preserve its cause")
-			}
-		})
-	}
-}
-
 func TestSessionDurationAcceptsUnboundedPositiveDurations(t *testing.T) {
 	for _, duration := range []time.Duration{
 		0,
@@ -130,10 +93,11 @@ func TestSessionDurationAcceptsUnboundedPositiveDurations(t *testing.T) {
 	}
 }
 
-func TestRunSessionRejectsInvalidConfigBeforeRTSPPreflight(t *testing.T) {
+func TestRunSessionRejectsInvalidConfigBeforeServingRTSP(t *testing.T) {
+	// Port 1 cannot be served: the configuration error must come first.
 	err := RunSession(context.Background(), "not-an-ip", "192.0.2.20", "rtsp://127.0.0.1:1/test", 0)
-	if err == nil || retryableSessionError(err) {
-		t.Fatalf("RunSession() error = %v, want invalid configuration before network preflight", err)
+	if err == nil || retryableSessionError(err) || errors.Is(err, ErrVideoFatal) {
+		t.Fatalf("RunSession() error = %v, want invalid configuration before serving RTSP", err)
 	}
 }
 

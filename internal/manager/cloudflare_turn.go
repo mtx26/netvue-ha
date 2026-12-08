@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/pion/webrtc/v4"
 )
 
 const (
@@ -25,21 +23,35 @@ const (
 
 var cloudflareTURNKeyID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
+// iceServer is an RTCIceServer as the browser and go2rtc read it.
+type iceServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+type turnSettings struct {
+	Enabled bool
+	KeyID   string
+	Token   string
+}
+
 type cloudflareTURN struct {
 	keyID, token string
 	disabled     bool
 	client       *http.Client
 	mu           sync.Mutex
-	servers      []webrtc.ICEServer
+	servers      []iceServer
 	expires      time.Time
 	retry        time.Time
 }
 
+// cloudflareTURNFromEnv returns a disabled relay when the variables are unset.
 func cloudflareTURNFromEnv() (*cloudflareTURN, error) {
 	keyID := strings.TrimSpace(os.Getenv("NETVUE_CLOUDFLARE_TURN_KEY_ID"))
 	token := strings.TrimSpace(os.Getenv("NETVUE_CLOUDFLARE_TURN_API_TOKEN"))
 	if keyID == "" && token == "" {
-		return nil, nil
+		return newCloudflareTURN(turnSettings{}), nil
 	}
 	if !validTURNSettings(turnSettings{Enabled: true, KeyID: keyID, Token: token}) {
 		return nil, errors.New("set a valid NETVUE_CLOUDFLARE_TURN_KEY_ID and NETVUE_CLOUDFLARE_TURN_API_TOKEN together")
@@ -66,7 +78,7 @@ func newCloudflareTURN(settings turnSettings) *cloudflareTURN {
 	}
 }
 
-func (turn *cloudflareTURN) credentials(ctx context.Context) ([]webrtc.ICEServer, time.Duration) {
+func (turn *cloudflareTURN) credentials(ctx context.Context) ([]iceServer, time.Duration) {
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
 	if turn.disabled {
@@ -93,7 +105,7 @@ func (turn *cloudflareTURN) credentials(ctx context.Context) ([]webrtc.ICEServer
 
 const turnMinRemaining = 10 * time.Minute
 
-func (turn *cloudflareTURN) generate(ctx context.Context) ([]webrtc.ICEServer, error) {
+func (turn *cloudflareTURN) generate(ctx context.Context) ([]iceServer, error) {
 	url := "https://rtc.live.cloudflare.com/v1/turn/keys/" + turn.keyID + "/credentials/generate-ice-servers"
 	body := fmt.Sprintf(`{"ttl":%d}`, int(cloudflareTURNTTL.Seconds()))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
@@ -114,7 +126,7 @@ func (turn *cloudflareTURN) generate(ctx context.Context) ([]webrtc.ICEServer, e
 			}
 			if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&failure) == nil &&
 				failure.Error == "cannot find specified key" {
-				return nil, errors.New("Cloudflare API HTTP 404: TURN key not found; verify NETVUE_CLOUDFLARE_TURN_KEY_ID and the token issued for that key")
+				return nil, errors.New("Cloudflare API HTTP 404: TURN key not found; verify the key ID and the token issued for that key")
 			}
 		}
 		return nil, fmt.Errorf("Cloudflare API HTTP %d", response.StatusCode)
@@ -146,7 +158,7 @@ func (turn *cloudflareTURN) generate(ctx context.Context) ([]webrtc.ICEServer, e
 			}
 		}
 		if len(urls) > 0 {
-			return []webrtc.ICEServer{{URLs: urls, Username: server.Username, Credential: server.Credential}}, nil
+			return []iceServer{{URLs: urls, Username: server.Username, Credential: server.Credential}}, nil
 		}
 	}
 	return nil, errors.New("Cloudflare ICE response does not contain supported TURN servers")
@@ -154,10 +166,6 @@ func (turn *cloudflareTURN) generate(ctx context.Context) ([]webrtc.ICEServer, e
 
 func (manager *Manager) handleWebRTCICE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if manager.turn == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	manager.turn.mu.Lock()
 	disabled := manager.turn.disabled
 	manager.turn.mu.Unlock()
@@ -171,7 +179,7 @@ func (manager *Manager) handleWebRTCICE(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Servers   []webrtc.ICEServer `json:"ice_servers"`
-		ExpiresIn int                `json:"expires_in"`
+		Servers   []iceServer `json:"ice_servers"`
+		ExpiresIn int         `json:"expires_in"`
 	}{servers, int(remaining.Seconds())})
 }
