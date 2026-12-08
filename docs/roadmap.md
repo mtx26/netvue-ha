@@ -24,7 +24,15 @@ fiable, performante, modulaire et simple à installer.
 | 🧪 | Configurateur Home Assistant | Pages Caméra, Détection IA, Zones, Lecteur et Paramètres globaux (conservation, stockage et TURN). Les caméras restent sélectionnables sans entité disponible ; tests synthétiques validés. Essai sur l’installation réelle nécessaire |
 | 🧪 | Démarrage WebRTC résilient | Délais HA/carte alignés, préparation RTSP séparée d’ICE et reprises DESCRIBE 404/503 bornées ; tests synthétiques validés, validation réelle après mise à jour nécessaire |
 | 🔄 | Reprise réseau multi-caméra | Supervision Go et reprise testées synthétiquement ; signalisation ICE et détection de blocage vidéo corrigées. Reprise TCP validée une fois sur Entrée ; validation navigateur réelle, pertes Wi-Fi, tests HA/IA complets, charge et déploiement restent à consolider ([phase 69](../findings/phase69-fiabilite-connexion.md)) |
+| 💡 | Fluidité après congestion | Après une congestion Wi-Fi, la caméra n'envoie plus que des images-clés (~1 i/s) sans revenir : 60–81 % du temps enregistré sur 48 h. Le chien de garde Go (30 s sans vidéo) ne le voit pas. Un `Q3` de re-sélection rétablit 12,5 i/s ; il faut détecter l'absence d'images P, re-sélectionner et exposer la cadence ([phase 71](../findings/phase71-exploration-possibilites.md)) |
+| 💡 | Qualité HD et sous-flux SD | Le niveau LIVE `[1,1]` donne 1080p fixe (AUTO alterne 360p et 1080p) et plusieurs sessions simultanées sont acceptées : HD pour le live et l'enregistrement, SD pour l'IA et les miniatures. Impact CPU (transcodage WebRTC), disque et Wi-Fi à mesurer ([phase 71](../findings/phase71-exploration-possibilites.md)) |
+| 💡 | Pilote go2rtc | go2rtc externe lisant MediaMTX pour WebRTC/TURN, MSE/HLS, snapshot et HomeKit, à comparer au WebRTC maison avant toute suppression de code ([phase 71](../findings/phase71-exploration-possibilites.md)) |
 ## 2. Audio
+
+| État | Fonctionnalité | Objectif |
+|---|---|---|
+| 💡 | Talkback natif Home Assistant | Déclarer `two_way_audio` (préversion HA 2026.11, WebRTC natif déjà présent) ou passer par le backchannel `exec` de go2rtc ; la caméra annonce une parole en alternat (`canTalk` sans `canTwoWay`) ([phase 71](../findings/phase71-exploration-possibilites.md)) |
+
 ## 3. Enregistrement
 
 | État | Fonctionnalité | Objectif |

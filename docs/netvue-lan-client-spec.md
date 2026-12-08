@@ -209,7 +209,10 @@ Après succès du login, envoyer par exemple :
 
 Les dates sont fictives. `P[0]=1` correspond à la tâche LIVE ; `P[1]`
 contient les couples `[type,niveau]` : vidéo `1`, audio `2`, niveau `0` dans
-le choix Go. `P[2]` contient début et fin en **secondes Unix** ; Go utilise
+le choix Go. Le niveau est la qualité (0 AUTO, 1 HD, 2 BALANCE, 3 SD) ; sur
+les caméras testées, `1` donne 1080p, `2` et `3` 360p ; `0` démarre en 360p
+puis peut monter seul en 1080p
+([protocole, phase 71](./netvue-protocol.md)). `P[2]` contient début et fin en **secondes Unix** ; Go utilise
 maintenant et maintenant + 31 536 000 s. Le code APK convertit sa
 configuration depuis des millisecondes en secondes.
 

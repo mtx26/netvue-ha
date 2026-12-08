@@ -93,7 +93,7 @@ carte SD, le SSID et le niveau Wi-Fi brut. Elle n'expose ni clé locale,
 
 | Étape | Message | Champs et traitement |
 |---|---|---|
-| Sélection LIVE | Requête `Q=3`, `V=2`, `P=[1, canaux, [début, fin]]`. | `1` est la tâche LIVE. Go choisit vidéo `[1,0]`, et ajoute audio `[2,0]` si la découverte annonce cette capacité. L'intervalle Go est en secondes Unix, de maintenant à un an plus tard. |
+| Sélection LIVE | Requête `Q=3`, `V=2`, `P=[1, canaux, [début, fin]]`. | `1` est la tâche LIVE. Un canal est `[typeMédia, qualité]` ; la qualité est `ENvMediaQuality` (APK : 0 AUTO, 1 HD, 2 BALANCE, 3 SD), l'APK met le même niveau pour audio et vidéo. Go choisit vidéo `[1,0]`, et ajoute audio `[2,0]` si la découverte annonce cette capacité. L'intervalle Go est en secondes Unix, de maintenant à un an plus tard. |
 | Confirmation LIVE | Réponse `A=3`, `V=1` ou `V=2`, résultat `C`, canaux sous `P`. | Une entrée de canal est `[canal, tâche, typeMédia, paramètres]`; type vidéo `1`, audio `2`. Les paramètres audio sont `[samplerate, samplesize, channels]`; l'unité de `samplesize` n'est pas établie. Go accepte V1/V2, exige `C=0`, et rejette version ou résultat absents/invalides. |
 | Direction audio | `Q=5`, `V=1`, `P=[direction]`. | Valeurs dans le code Android : `0` arrêt, `1` caméra vers client, `2` client vers caméra, `3` bidirectionnel. Go demande `1` pour recevoir l'audio et `3` dans son mode expérimental talkback. |
 | Réglage audio APK | `Q=7`, `V=1`, `P=[[0,1,[true]]]` avant la sélection LIVE dans le tableau de commandes Android. | Le code l'associe à `audioOn`. Son effet matériel et sa persistance sont inconnus; Go ne l'envoie pas car cela pourrait modifier une configuration de la caméra. |
@@ -128,6 +128,8 @@ confirmé. Les réponses et codecs peuvent varier selon le modèle.
   fermeture `Q=13` est construite en version 2, alors que le dispatch de
   réponse examiné ne référence que la version 1. Cette incohérence DEX ne
   prouve pas qu'une fermeture protocolaire soit utilisée.
+- Phase 71 : la caméra émet elle-même `Q15` lorsqu'une session n'a pas de
+  canal actif (voir ci-dessous).
 - Go n'envoie pas de heartbeat applicatif. Il traite l'absence de vidéo
   pendant 30 secondes comme une interruption (15 secondes pour la première
   image), ferme la session et la remet au superviseur. `RunContinuous` réessaie
@@ -288,6 +290,55 @@ mais une occurrence sans horodatage exact ni échec de publication ne suffit pas
 RTSP; le normaliseur Go traite déjà collisions et retours d'horloge en avançant
 d'un milliseconde, avec des tests synthétiques dédiés. Aucun défaut Go démontré
 n'a donc été corrigé.
+
+## Observation réelle autorisée — phase 71 (qualité, sessions, commandes)
+
+Essais en lecture seule sur les caméras 1 et 2 (firmware `4203411735`), en
+parallèle de la production, sans aucune interruption mesurée côté MediaMTX.
+Détail : [phase 71](../findings/phase71-exploration-possibilites.md).
+
+- **Qualité** : `[1,1]` (HD) a donné 1920×1080 H.264 Main@4.1, ~2 Mbit/s ;
+  `[1,0]`, `[1,2]` et `[1,3]` 640×360 Main@3.0, ~0,3 Mbit/s, ~12–15 i/s, GOP
+  ~1 s. L'ACK vidéo porte `[bitrate, framerate, largeur, hauteur, …,
+  playTime]` (APK `NvCameraChannelParamVideo`) ; bitrate et framerate y valaient
+  0. L'audio reste `[8000,1,1]` quel que soit le niveau.
+- **AUTO (`0`, choix Go)** : la session démarre en 640×360, puis la caméra
+  passe seule en 1080p après ~10–11 s, avec un nouvel ACK `A=3` et un nouveau
+  SPS (4 observations). Les enregistrements de production alternent 360p et
+  1080p.
+- **Dégradation après congestion** : une contre-pression de 12 s sur la
+  session (lecture suspendue) fait passer la caméra en **images-clés seules**
+  (~1 IDR par seconde, aucune image P). AUTO revient en même temps en 360p. En
+  niveaux fixes SD ou HD, la vidéo peut même disparaître plusieurs secondes,
+  avec ~50 `Q15` par seconde. Une pause de 5 s est sans effet. Aucune remontée
+  spontanée : une session de production est restée en I seules plus de
+  10 h, et une autre 23 h. Renvoyer le même `Q3` sur la session rétablit
+  12,5 i/s immédiatement (vérifié en AUTO et en HD fixe). L'APK n'envoie aucun
+  retour de flux sur le LAN.
+- **Sessions** : jusqu'à cinq sessions simultanées par caméra (production +
+  quatre, dont deux HD) ont été acceptées ; les encodeurs HD et SD sont
+  indépendants. Aucune erreur `SESSIONS_LIMIT_EXCESS` (APK, code 4) n'est
+  apparue ; la limite exacte n'est pas établie.
+- **Re-sélection** : un nouveau `Q3` sur la même session change de qualité en
+  ~0,2 s, avec un second ACK `A=3` et un nouveau SPS. Les deux ACK historiques
+  de 68 puis 70 octets s'expliquent par la montée AUTO 360p → 1080p (largeur et
+  hauteur à 3 puis 4 chiffres).
+- **Heartbeat** : la caméra émet `Q=15,V=1,C=0` environ 3 s après le login
+  lorsqu'aucun canal n'est sélectionné, et en rafale (~50/s) lorsqu'une
+  session LIVE à niveau fixe ne reçoit plus de vidéo ; jamais observé pendant
+  un LIVE normal.
+  L'APK le journalise sans répondre ; Go n'y répond pas non plus.
+- **Commandes ignorées** : `Q2` (liste des canaux), `Q6 [[],[]]` (liste des
+  plugins, seule, groupée ou après LIVE) et le type média IMAGE `[3,x]` n'ont
+  produit aucune réponse ni média. La tâche REPLAY (`P[0]=2`) a provoqué une
+  rafale `A=11,P=[2]` (APK : `PLAYBACK_FILE_NOT_FOUND`), cohérente avec
+  l'absence de carte SD.
+- **`ability` de découverte** (`P[6]`) : dictionnaire `{CN, CN2, VI}` de masques
+  décodés par l'APK `NvCameraAbility` ; ces caméras déclarent notamment
+  `canVideoSelect`, `canTalk` sans `canTwoWay`, H.264 sans HEVC et pas de PTZ.
+- **Surface réseau** : seuls TCP/5555 et UDP/36868 répondent ; il n'y a ni RTSP,
+  ni ONVIF/WS-Discovery, ni HTTP, ni SSDP, ni mDNS (scan TCP complet et sondes
+  UDP ciblées).
 
 ## Non vérifié
 
