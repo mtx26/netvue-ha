@@ -56,7 +56,7 @@ class MetadataTests(HassTestCase):
         self.assertEqual(device.sw_version, "1.0")
         self.assertIsNone(device.model)
         self.assertEqual(device.identifiers, {(DOMAIN, entry.entry_id)})
-        self.assertEqual(len(self.entity_ids(entry)), 6)
+        self.assertEqual(len(self.entity_ids(entry)), 9)
         attributes = self.state(entry, "sensor", "diagnostic").attributes
         self.assertEqual(attributes["wifi_ssid"], METADATA["wifi_ssid"])
         self.assertEqual(attributes["wifi_signal_level"], 37)
@@ -183,11 +183,19 @@ class MetadataParsingTests(unittest.IsolatedAsyncioTestCase):
             "state": "reconnecting", "last_frame_at": "2026-01-01T00:00:00Z",
             "reconnection_count": 2, "downtime_seconds": 12.5,
             "last_error": "Connection error", "frame_rate": 0.8,
+            "bitrate_kbps": 950.5, "width": 1920, "height": 1080,
         }
         session = await _camera_response(response, HOST, STREAM_NAME)
         self.assertEqual(session.health, CameraHealth(
             "reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error", 0.8,
+            950.5, 1920, 1080,
         ))
+        for key, invalid in (("bitrate_kbps", -1), ("width", 1.5), ("height", -2)):
+            valid = response.json.return_value["health"][key]
+            response.json.return_value["health"][key] = invalid
+            with self.assertRaises(BridgeError):
+                await _camera_response(response, HOST, STREAM_NAME)
+            response.json.return_value["health"][key] = valid
         del response.json.return_value["health"]["frame_rate"]
         session = await _camera_response(response, HOST, STREAM_NAME)
         self.assertEqual(session.health.frame_rate, 0.0)

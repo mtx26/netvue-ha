@@ -518,7 +518,8 @@ class EntityTests(HassTestCase):
             sorted((e.domain, e.unique_id.removeprefix(entry.entry_id)) for e in entities),
             [("binary_sensor", "_rtsp"), ("binary_sensor", "_unavailable"),
              ("button", "_restart"), ("camera", ""),
-             ("sensor", "_diagnostic"), ("sensor", "_session")],
+             ("sensor", "_bitrate"), ("sensor", "_diagnostic"), ("sensor", "_frame_rate"),
+             ("sensor", "_resolution"), ("sensor", "_session")],
         )
         device = dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
         self.assertEqual([(d.name, d.manufacturer) for d in device], [("Salon", "Netvue")])
@@ -660,7 +661,7 @@ class LifecycleTests(HassTestCase):
         self.assertEqual(self.entity_id(entry, "camera"), before)
         self.assertEqual(list(self.bridge.cameras), [HOST])
         self.assertEqual(len(er.async_entries_for_config_entry(
-            er.async_get(self.hass), entry.entry_id)), 6)
+            er.async_get(self.hass), entry.entry_id)), 9)
 
     async def test_removal_deletes_session_entities_and_device(self):
         entry = await self.create_entry()
@@ -741,7 +742,10 @@ class WebRTCTests(HassTestCase):
         self.assertFalse(entity._supports_native_async_webrtc)
         self.assertEqual(entity.camera_capabilities.frontend_stream_types,
                          {camera.StreamType.HLS})
-        self.assertFalse(entity.camera_entity_capabilities.two_way_audio)
+        # The bridge stream carries an RTSP backchannel that HA's go2rtc relays;
+        # HA shows the microphone only over WebRTC with its Labs preview enabled.
+        self.assertTrue(entity.camera_entity_capabilities.two_way_audio)
+        self.assertFalse(entity.camera_capabilities.two_way_audio)
         config = entity.async_get_webrtc_client_configuration().to_frontend_dict()
         self.assertIn(server, config["configuration"]["iceServers"])
 

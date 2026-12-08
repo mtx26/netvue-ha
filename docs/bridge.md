@@ -114,7 +114,9 @@ sous-flux chaque minute après une erreur définitive
 JSON fournit :
 
 - `GET /api/v1/status` et `GET /api/v1/cameras/{host}` ; `health.frame_rate`
-  donne la cadence vidéo publiée (sous 3, images-clés seules)
+  donne la cadence vidéo publiée (sous 3, images-clés seules),
+  `health.bitrate_kbps` le débit vidéo reçu, `health.width` et `health.height`
+  la résolution du flux principal
 - `POST /api/v1/discovery` : une diffusion UDP sur le sous-réseau de
   l'interface `--source`, puis `{ "cameras": [{ "host": "..." }] }`
 - `POST /api/v1/cameras` avec `{host, stream_name}`

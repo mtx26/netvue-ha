@@ -56,6 +56,8 @@ type liveReceiver struct {
 	observe         func(SessionEvent)
 	lastObserved    time.Time
 	observedFrames  uint64
+	videoBytes      uint64
+	observedBytes   uint64
 	keyframesAlone  int // consecutive IDR access units without a P frame
 	aloneSince      time.Time
 	reselections    int // since the last P frame
@@ -401,6 +403,7 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 		return false, err
 	}
 	receiver.lastVideo = now
+	receiver.videoBytes += uint64(len(frame.accessUnit))
 	current := receiver.publisher.CurrentPublicationFrames()
 	generationChanged := receiver.publisher.Generation() != beforeGeneration
 	if generationChanged {
@@ -413,12 +416,16 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 			receiver.lastPublished = now
 			if receiver.observe != nil && (receiver.lastObserved.IsZero() || now.Sub(receiver.lastObserved) >= time.Second) {
 				event := SessionEvent{FrameAt: now}
+				event.Width, event.Height = receiver.publisher.Resolution()
 				frames := receiver.publisher.PublishedFrames()
 				if !receiver.lastObserved.IsZero() {
-					event.FrameRate = float64(frames-receiver.observedFrames) / now.Sub(receiver.lastObserved).Seconds()
+					elapsed := now.Sub(receiver.lastObserved).Seconds()
+					event.FrameRate = float64(frames-receiver.observedFrames) / elapsed
+					event.BitrateKbps = float64(receiver.videoBytes-receiver.observedBytes) * 8 / 1000 / elapsed
 				}
 				receiver.observe(event)
 				receiver.lastObserved, receiver.observedFrames = now, frames
+				receiver.observedBytes = receiver.videoBytes
 			}
 		}
 		if !receiver.lastPublished.IsZero() &&

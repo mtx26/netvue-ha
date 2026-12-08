@@ -254,6 +254,7 @@ type livePublisher interface {
 	PublishedFrames() uint64
 	CurrentPublicationFrames() uint64
 	Generation() uint64
+	Resolution() (width, height int)
 }
 
 type liveAudioPublisher interface {

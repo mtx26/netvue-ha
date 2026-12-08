@@ -464,6 +464,15 @@ func (publisher *videoPublisher) Generation() uint64 {
 	return publisher.generation
 }
 
+// Resolution returns the size declared by the current SPS, or zeros.
+func (publisher *videoPublisher) Resolution() (width, height int) {
+	var sps h264.SPS
+	if sps.Unmarshal(publisher.sps) != nil {
+		return 0, 0
+	}
+	return sps.Width(), sps.Height()
+}
+
 func validateLocalRTSPURL(value string) error {
 	parsed, err := url.Parse(value)
 	if err != nil {

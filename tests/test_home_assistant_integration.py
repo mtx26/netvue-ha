@@ -26,7 +26,8 @@ from custom_components.netvue_local.rtsp import (
     async_probe_stream, stream_url_from_name, validate_host, validate_stream_url,
 )
 from custom_components.netvue_local.sensor import (
-    NetvueDiagnosticSensor, NetvueSessionSensor, _DIAGNOSTIC_OPTIONS, _diagnostic_state,
+    NetvueBitrateSensor, NetvueDiagnosticSensor, NetvueFrameRateSensor, NetvueResolutionSensor,
+    NetvueSessionSensor, _DIAGNOSTIC_OPTIONS, _diagnostic_state,
 )
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.const import Platform
@@ -324,7 +325,7 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OSError):
                 await camera.async_camera_image(width=80, height=80)
 
-    async def test_camera_never_exposes_native_two_way_audio(self):
+    async def test_camera_offers_two_way_audio_over_webrtc_only(self):
         entry = SimpleNamespace(
             entry_id="1", title="Fake",
             data={"stream_url": "rtsp://127.0.0.1:8554/a"}, options={},
@@ -342,7 +343,7 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
             async_close_session=unittest.mock.Mock(),
         )
         self.assertEqual(camera.supported_features, CameraEntityFeature.STREAM)
-        self.assertFalse(camera.camera_entity_capabilities.two_way_audio)
+        self.assertTrue(camera.camera_entity_capabilities.two_way_audio)
         with patch("homeassistant.components.camera.entity.async_is_preview_feature_enabled",
                    return_value=True):
             capabilities = camera.camera_capabilities
@@ -357,7 +358,7 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
             capabilities = camera.camera_capabilities
             self.assertEqual(capabilities.frontend_stream_types,
                              {StreamType.HLS, StreamType.WEB_RTC})
-            self.assertFalse(capabilities.two_way_audio)
+            self.assertTrue(capabilities.two_way_audio)
             send_message = unittest.mock.Mock()
             await camera.async_handle_async_webrtc_offer("offer", "session", send_message)
             provider.async_handle_async_webrtc_offer.assert_awaited_once_with(
@@ -466,12 +467,29 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(unavailable.is_on)
         self.assertEqual(diagnostic.native_value, "stream_unavailable")
 
+        frame_rate = NetvueFrameRateSensor(entry, coordinator)
+        bitrate = NetvueBitrateSensor(entry, coordinator)
+        resolution = NetvueResolutionSensor(entry, coordinator)
+        for sensor in (frame_rate, bitrate, resolution):
+            self.assertFalse(sensor.available)  # no health from the bridge yet
+
         health = CameraHealth("reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error", 0.8)
         coordinator.data = CameraData(SessionStatus("supervising", None, health=health), False)
         self.assertEqual(diagnostic.native_value, "reconnecting")
         self.assertEqual(diagnostic.extra_state_attributes["reconnection_count"], 2)
         self.assertEqual(diagnostic.extra_state_attributes["downtime_seconds"], 12.5)
-        self.assertEqual(diagnostic.extra_state_attributes["frame_rate"], 0.8)
+        self.assertNotIn("frame_rate", diagnostic.extra_state_attributes)
+        self.assertEqual(frame_rate.native_value, 0.8)
+        self.assertEqual(bitrate.native_value, 0.0)
+        self.assertFalse(resolution.available)  # no SPS yet
+
+        health = CameraHealth("connected", "2026-01-01T00:00:00Z", 0, 0, None, 14.94, 950.46,
+                              1920, 1080)
+        coordinator.data = CameraData(SessionStatus("supervising", None, health=health), True)
+        self.assertEqual(frame_rate.native_value, 14.9)
+        self.assertEqual(bitrate.native_value, 950)
+        self.assertTrue(resolution.available)
+        self.assertEqual(resolution.native_value, "1920×1080")
 
         cases = [
             (CameraData(None, False, "Cannot reach the local bridge manager"),

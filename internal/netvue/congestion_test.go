@@ -33,6 +33,7 @@ func (p *deltaCountingPublisher) PushAudio(audioFrame, *audioParameters) error {
 func (p *deltaCountingPublisher) PublishedFrames() uint64                      { return p.frames.Load() }
 func (p *deltaCountingPublisher) CurrentPublicationFrames() uint64             { return p.frames.Load() }
 func (p *deltaCountingPublisher) Generation() uint64                           { return 1 }
+func (p *deltaCountingPublisher) Resolution() (int, int)                       { return 0, 0 }
 
 type congestionCase struct {
 	camera    *netvuetest.Camera
@@ -219,21 +220,25 @@ func TestLiveReselectionKeepsActiveTalkback(t *testing.T) {
 	}
 }
 
-func TestLiveObservationReportsFrameRate(t *testing.T) {
-	rates := make(chan float64, 64)
+func TestLiveObservationReportsFrameRateAndBitrate(t *testing.T) {
+	events := make(chan SessionEvent, 64)
 	c := startCongestionCase(t, false, nil, func(event SessionEvent) {
 		if event.FrameRate > 0 {
 			select {
-			case rates <- event.FrameRate:
+			case events <- event:
 			default:
 			}
 		}
 	})
 	select {
-	case rate := <-rates:
+	case event := <-events:
 		// 10 ms frames: about 100 frames per second.
-		if rate < 50 || rate > 150 {
-			t.Fatalf("frame rate = %.1f, want about 100", rate)
+		if event.FrameRate < 50 || event.FrameRate > 150 {
+			t.Fatalf("frame rate = %.1f, want about 100", event.FrameRate)
+		}
+		// The bitrate counts the access units the camera sent over the same interval.
+		if event.BitrateKbps <= 0 {
+			t.Fatalf("bitrate = %.1f kbit/s, want the received video bitrate", event.BitrateKbps)
 		}
 	case <-c.ctx.Done():
 		t.Fatal("no frame rate observed")

@@ -50,14 +50,10 @@ func TestPublisherTracksRepeatedParameterAndResolutionChanges(t *testing.T) {
 		if err := publisher.Push(accessUnit, uint32(index*33)); err != nil {
 			t.Fatalf("Push() with %dx%d SPS/PPS: %v", test.width, test.height, err)
 		}
-		var parsed h264.SPS
-		if err := parsed.Unmarshal(publisher.sps); err != nil {
-			t.Fatalf("stored SPS for %dx%d is invalid: %v", test.width, test.height, err)
-		}
-		if parsed.Width() != test.width || parsed.Height() != test.height ||
-			!bytes.Equal(publisher.pps, test.pps) {
+		width, height := publisher.Resolution()
+		if width != test.width || height != test.height || !bytes.Equal(publisher.pps, test.pps) {
 			t.Fatalf("stored parameters = %dx%d / %x, want %dx%d / %x",
-				parsed.Width(), parsed.Height(), publisher.pps, test.width, test.height, test.pps)
+				width, height, publisher.pps, test.width, test.height, test.pps)
 		}
 	}
 }

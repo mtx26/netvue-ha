@@ -87,9 +87,10 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	manager.mu.RUnlock()
 	now := time.Now()
 	manager.observeSession(first, firstDone, netvue.SessionEvent{FrameAt: now.Add(-15 * time.Second), FrameRate: 12.5})
-	manager.observeSession(second, secondDone, netvue.SessionEvent{FrameAt: now, FrameRate: 0.8})
+	manager.observeSession(second, secondDone, netvue.SessionEvent{FrameAt: now, FrameRate: 0.8, BitrateKbps: 950, Width: 1920, Height: 1080})
 	camera, _ := manager.Camera(first.Host)
-	if camera.Health.State != "degraded" || camera.Health.DowntimeSeconds < 15 || camera.Health.FrameRate != 0 {
+	if camera.Health.State != "degraded" || camera.Health.DowntimeSeconds < 15 || camera.Health.FrameRate != 0 ||
+		camera.Health.BitrateKbps != 0 {
 		t.Fatalf("stalled camera = %+v", camera.Health)
 	}
 	for range 3 {
@@ -100,7 +101,8 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 	if camera.Health.State != "unavailable" || camera.Health.ReconnectionCount != 3 ||
 		camera.Health.LastError != "Connection error" || camera.Health.FrameRate != 0 ||
 		other.Health.State != "connected" ||
-		other.Health.FrameRate != 0.8 {
+		other.Health.FrameRate != 0.8 || other.Health.BitrateKbps != 950 ||
+		other.Health.Width != 1920 || other.Health.Height != 1080 {
 		t.Fatalf("health after retries = %+v; other camera = %+v", camera.Health, other.Health)
 	}
 	manager.observeSession(first, firstDone, netvue.SessionEvent{FrameAt: time.Now()})

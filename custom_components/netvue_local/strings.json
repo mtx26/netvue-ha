@@ -113,7 +113,10 @@
           "session_failed": "Échec de la session",
           "session_unknown": "État de session inconnu"
         }
-      }
+      },
+      "frame_rate": {"name": "Images par seconde"},
+      "bitrate": {"name": "Débit vidéo"},
+      "resolution": {"name": "Résolution"}
     },
     "button": {
       "restart_session": {"name": "Redémarrer la session"}

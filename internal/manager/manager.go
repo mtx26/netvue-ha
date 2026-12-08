@@ -55,6 +55,9 @@ type CameraHealth struct {
 	// FrameRate is the published cadence; under 3 the camera is likely
 	// sending keyframes only.
 	FrameRate         float64 `json:"frame_rate"`
+	BitrateKbps       float64 `json:"bitrate_kbps"`
+	Width             int     `json:"width,omitempty"`
+	Height            int     `json:"height,omitempty"`
 	ReconnectionCount uint64  `json:"reconnection_count"`
 	DowntimeSeconds   float64 `json:"downtime_seconds"`
 	LastError         string  `json:"last_error,omitempty"`
@@ -75,6 +78,8 @@ type cameraHealth struct {
 	state          string
 	lastFrame      time.Time
 	frameRate      float64
+	bitrateKbps    float64
+	width, height  int
 	downSince      time.Time
 	recoveredUntil time.Time
 	downtime       time.Duration
@@ -104,7 +109,8 @@ func (session *cameraSession) snapshot(now time.Time) Camera {
 			result.State = "degraded"
 			result.DowntimeSeconds = now.Sub(health.lastFrame).Seconds()
 		} else {
-			result.FrameRate = health.frameRate
+			result.FrameRate, result.BitrateKbps = health.frameRate, health.bitrateKbps
+			result.Width, result.Height = health.width, health.height
 			if health.state == "recovered" && !now.Before(health.recoveredUntil) {
 				result.State = "connected"
 			}
@@ -127,7 +133,7 @@ func (manager *Manager) observeSession(session *cameraSession, done chan struct{
 	health := session.health
 	if event.Error != "" {
 		health.lastError = event.Error
-		health.frameRate = 0
+		health.frameRate, health.bitrateKbps = 0, 0
 		health.reconnections++
 		health.failures++
 		health.state = "reconnecting"
@@ -160,7 +166,10 @@ func (manager *Manager) observeSession(session *cameraSession, done chan struct{
 	health.failures = 0
 	health.lastFrame = event.FrameAt
 	if event.FrameRate > 0 {
-		health.frameRate = event.FrameRate
+		health.frameRate, health.bitrateKbps = event.FrameRate, event.BitrateKbps
+	}
+	if event.Width > 0 {
+		health.width, health.height = event.Width, event.Height
 	}
 }
 

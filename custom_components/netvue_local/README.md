@@ -53,6 +53,16 @@ arrêté ou en échec et ne garantit pas la disponibilité immédiate du flux. U
 supervisée peut reconnecter, sans exposer dans HA la cause de chaque erreur
 transitoire.
 
+Les capteurs **Images par seconde**, **Débit vidéo** (kbit/s reçus de la
+caméra) et **Résolution** décrivent le flux principal ; ils sont
+indisponibles tant que le pont n'a pas reçu d'image. Sous 3 images/s, la
+caméra n'envoie que des images-clés. Le niveau Wi-Fi annoncé par la caméra
+n'est pas exposé : son unité est inconnue et les caméras testées annoncent 0.
+
+Le micro du lecteur natif (Labs **Two-way audio**, Home Assistant 2026.11 ou
+plus, ouvert en HTTPS) passe par le go2rtc de HA et le backchannel RTSP du
+pont.
+
 ### Détection d'objets : Frigate
 
 L'intégration ne fait pas de détection d'objets (ni IA, ni zones, ni
@@ -60,9 +70,8 @@ déclencheurs, ni notifications d'événements). Utiliser
 [Frigate](https://docs.frigate.video/) et son
 [intégration Home Assistant](https://docs.frigate.video/integrations/home-assistant),
 installés à part, avec comme source le flux RTSP publié par le pont.
-Après mise à jour, les anciennes entités IA et de zones d'une entrée existante
-restent orphelines dans le registre : les supprimer depuis Home Assistant. Les
-anciennes options IA enregistrées dans l'entrée sont ignorées.
+Les anciennes entités IA et de zones et les anciennes options IA d'une entrée
+existante sont supprimées au chargement.
 
 ### Enregistrement et relecture : Frigate
 

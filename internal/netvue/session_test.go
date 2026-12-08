@@ -1127,6 +1127,8 @@ func (publisher *generationTestPublisher) Generation() uint64 {
 	return publisher.generation
 }
 
+func (publisher *generationTestPublisher) Resolution() (int, int) { return 0, 0 }
+
 func mediaPacket(timestamp uint32, accessUnit []byte) []byte {
 	body := make([]byte, 5+len(accessUnit))
 	body[0] = 0x10

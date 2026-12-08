@@ -1,11 +1,12 @@
 """Session status reported by the local Go bridge."""
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, UnitOfDataRate
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .bridge_api import CameraHealth
 from .coordinator import CameraData, NetvueCoordinator, NetvueEntity
 
 
@@ -35,6 +36,9 @@ async def async_setup_entry(
     async_add_entities([
         NetvueSessionSensor(entry, entry.runtime_data),
         NetvueDiagnosticSensor(entry, entry.runtime_data),
+        NetvueFrameRateSensor(entry, entry.runtime_data),
+        NetvueBitrateSensor(entry, entry.runtime_data),
+        NetvueResolutionSensor(entry, entry.runtime_data),
     ])
 
 
@@ -104,7 +108,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
                     "last_frame_at": health.last_frame_at,
                     "reconnection_count": health.reconnection_count,
                     "downtime_seconds": health.downtime_seconds,
-                    "frame_rate": health.frame_rate,
                     "last_error": health.last_error,
                 })
             if data.session.connection_port is not None:
@@ -121,6 +124,61 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
         elif data.session and data.session.error:
             attributes["details"] = data.session.error
         return attributes
+
+
+class _VideoSensor(NetvueEntity, SensorEntity):
+    """Main stream measurement from the bridge health; unavailable without it."""
+
+    _attr_has_entity_name = True
+    _key: str
+
+    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_translation_key = self._key
+        self._attr_unique_id = f"{entry.entry_id}_{self._key}"
+
+    @property
+    def _health(self) -> CameraHealth | None:
+        data = self.coordinator.data
+        return data.session.health if data and data.session else None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._health is not None
+
+
+class NetvueFrameRateSensor(_VideoSensor):
+    _key = "frame_rate"
+    _attr_native_unit_of_measurement = "fps"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self) -> float | None:
+        return round(self._health.frame_rate, 1) if self._health else None
+
+
+class NetvueBitrateSensor(_VideoSensor):
+    _key = "bitrate"
+    _attr_device_class = SensorDeviceClass.DATA_RATE
+    _attr_native_unit_of_measurement = UnitOfDataRate.KILOBITS_PER_SECOND
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self) -> int | None:
+        return round(self._health.bitrate_kbps) if self._health else None
+
+
+class NetvueResolutionSensor(_VideoSensor):
+    _key = "resolution"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._health.width > 0
+
+    @property
+    def native_value(self) -> str | None:
+        health = self._health
+        return f"{health.width}×{health.height}" if health else None
 
 
 def _diagnostic_state(data: CameraData) -> str:

@@ -13,7 +13,7 @@ from math import hypot
 from PIL import Image
 from homeassistant.components import camera as camera_component
 from homeassistant.components.camera import (
-    Camera, CameraEntityFeature, WebRTCClientConfiguration,
+    Camera, CameraEntityCapabilities, CameraEntityFeature, WebRTCClientConfiguration,
 )
 from homeassistant.components.stream import CONF_RTSP_TRANSPORT
 from homeassistant.config_entries import ConfigEntry
@@ -64,6 +64,8 @@ class NetvueCamera(NetvueEntity, Camera):
     _attr_has_entity_name = True
     _attr_name = None
     _attr_supported_features = CameraEntityFeature.STREAM
+    # The bridge stream offers an RTSP backchannel that HA's go2rtc relays.
+    _attr_camera_entity_capabilities = CameraEntityCapabilities(two_way_audio=True)
 
     def __init__(
         self, entry: ConfigEntry, coordinator: NetvueCoordinator,

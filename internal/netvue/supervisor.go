@@ -30,7 +30,11 @@ type SessionEvent struct {
 	// FrameRate is the published video cadence since the previous event, in
 	// frames per second; zero on the first event of a session.
 	FrameRate float64
-	Error     string
+	// BitrateKbps is the video bitrate received over the same interval.
+	BitrateKbps float64
+	// Width and Height are the published resolution; zero before the first SPS.
+	Width, Height int
+	Error         string
 }
 
 // RunContinuous retries recoverable session failures until ctx is canceled
