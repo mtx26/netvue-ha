@@ -72,11 +72,11 @@ flux RTSP du pont ; relecture, clips et exports passent par Frigate et son
 intégration Home Assistant, ou par la carte
 [Advanced Camera Card](https://github.com/dermotduffy/advanced-camera-card)
 pour une chronologie dans un tableau de bord.
-Depuis la version 0.4.0, les anciennes entités d'enregistrement d'une entrée
-existante (interrupteur, capteur et boutons) restent orphelines dans le
-registre : les supprimer depuis Home Assistant. Les anciens réglages de
-conservation et de stockage sont ignorés ; l'intégration ne migre ni ne
-supprime les enregistrements déjà écrits.
+Depuis la version 0.4.1, l'intégration supprime au chargement les anciennes
+entités d'IA, de zones et d'enregistrement d'une entrée existante, ainsi que
+l'historique des événements IA. Les anciens réglages de conservation et de
+stockage sont ignorés ; l'intégration ne migre ni ne supprime les
+enregistrements déjà écrits.
 
 ### Métadonnées locales et diagnostic
 

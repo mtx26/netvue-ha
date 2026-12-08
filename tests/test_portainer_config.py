@@ -45,6 +45,8 @@ class PortainerConfigTest(unittest.TestCase):
         for setting in ('internal: "127.0.0.1:5005"', 'listen: "127.0.0.1:1984"',
                         'listen: "127.0.0.1:8564"', "cameras: {}"):
             self.assertIn(setting, config)
+        # The image's healthcheck polls 5000; Swarm kills the task when it fails.
+        self.assertIn("http://127.0.0.1:5005/api/version", frigate["healthcheck"]["test"][1])
         self.assertIn("frigate-config", stack["volumes"])
         self.assertIn("frigate-media", stack["volumes"])
 

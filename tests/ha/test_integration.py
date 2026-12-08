@@ -434,6 +434,28 @@ class OptionsFlowTests(HassTestCase):
         self.assertEqual(entry.state, ConfigEntryState.LOADED)
         self.assertEqual(list(self.bridge.cameras), [OTHER_HOST])
 
+    async def test_retired_entities_and_event_history_are_removed(self):
+        entry = await self.create_entry()
+        registry = er.async_get(self.hass)
+        current = {e.entity_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
+        retired = [("binary_sensor", "ai_detection"), ("binary_sensor", "zone_entrance"),
+                   ("sensor", "detected_objects"), ("sensor", "recording"),
+                   ("button", "start_recording"), ("button", "stop_recording"),
+                   ("switch", "ai_detection_enabled"), ("switch", "continuous_recording")]
+        for domain, suffix in retired:
+            registry.async_get_or_create(domain, DOMAIN, f"{entry.entry_id}_{suffix}",
+                                         config_entry=entry)
+        events = Store(self.hass, 1, f"{DOMAIN}_events_{entry.entry_id}")
+        await events.async_save({"events": []})
+
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+
+        self.assertEqual(entry.state, ConfigEntryState.LOADED)
+        kept = {e.entity_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
+        self.assertEqual(kept, current)
+        self.assertIsNone(await events.async_load())
+
     async def test_host_change_retries_after_bridge_recovers(self):
         entry = await self.create_entry()
         stop_camera = netvue_local.async_stop_camera

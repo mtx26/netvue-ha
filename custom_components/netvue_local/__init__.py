@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_when_setup
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .bridge_api import (
@@ -234,20 +235,35 @@ _LEGACY_OPTIONS = (
     "notification_targets", "notification_cooldown",
     "overlay_live", "overlay_replay", "overlay_export",
 )
+# Unique id suffixes of the entities of those features, AI zones included.
+_LEGACY_ENTITIES = (
+    "_ai_detection", "_ai_detection_enabled", "_detected_objects", "_recording",
+    "_start_recording", "_stop_recording", "_continuous_recording",
+)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    # Drop the options of retired features.
+async def _async_remove_legacy(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the options, entities and AI event history of retired features."""
     if any(key in entry.options for key in _LEGACY_OPTIONS):
         hass.config_entries.async_update_entry(entry, options={
             key: value for key, value in entry.options.items() if key not in _LEGACY_OPTIONS
         })
+    registry = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        suffix = item.unique_id.removeprefix(entry.entry_id)
+        if suffix in _LEGACY_ENTITIES or suffix.startswith("_zone_"):
+            registry.async_remove(item.entity_id)
+    await Store(hass, 1, f"{DOMAIN}_events_{entry.entry_id}").async_remove()
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         camera = _managed_camera(entry)
     except (KeyError, ValueError) as exc:
         raise ConfigEntryNotReady(
             "Camera entry uses an unsupported configuration; remove and add it again"
         ) from exc
+    await _async_remove_legacy(hass, entry)
     coordinator = NetvueCoordinator(hass, entry, *camera)
     try:
         await async_get_settings(hass).async_restore()

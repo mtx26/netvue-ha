@@ -204,10 +204,14 @@ envisager de changer de clé TURN.
 Après la mise à jour, si TURN était activé, ressaisir une fois le jeton dans
 les **Paramètres globaux** de Netvue Local : l'ancienne version le laissait au
 pont, qui ne le garde plus. Retirer aussi des tableaux de bord les cartes
-`custom:netvue-protected-card`, qui n'existent plus. Dans Home Assistant, les anciennes entités (IA, zones,
-enregistrement) restent dans le registre comme indisponibles et se suppriment
-à la main ; les automatisations qui utilisaient les déclencheurs, conditions
-ou événements IA de Netvue Local doivent être refaites avec Frigate.
+`custom:netvue-protected-card`, qui n'existent plus. Au chargement de chaque
+caméra, l'intégration supprime ses anciennes entités (IA, zones,
+enregistrement) et l'historique des événements IA ; les automatisations qui
+utilisaient les déclencheurs, conditions ou événements IA de Netvue Local
+doivent être refaites avec Frigate.
+
+Frigate remplace le contrôle de santé de son image, qui interroge le port 5000
+déplacé : sans cela, Swarm l'arrête toutes les cinq minutes.
 
 `latest` évolue à chaque publication mais ne met pas à jour une stack déjà
 déployée. Pour figer la version, utiliser le digest indiqué dans le résumé du

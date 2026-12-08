@@ -118,6 +118,12 @@ services:
         done
         echo "Frigate configuration missing; check frigate-init" >&2
         exit 1
+    # The image polls 127.0.0.1:5000, which the stack configuration moves to 5005;
+    # Swarm would kill Frigate as unhealthy. Intervals stay the image's.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - test -f /dev/shm/.frigate-is-stopping && exit 0; curl --fail --silent --show-error http://127.0.0.1:5005/api/version || exit 1
     volumes:
       - type: volume
         source: frigate-config
