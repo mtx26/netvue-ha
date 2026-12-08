@@ -30,7 +30,7 @@ fiable, performante, modulaire et simple à installer.
 
 | État | Fonctionnalité | Objectif |
 |---|---|---|
-| 🧪 | Talkback natif Home Assistant | La caméra déclare `two_way_audio` : avec la préversion Labs de HA 2026.11 et en HTTPS, le lecteur natif offre le micro, relayé par le go2rtc de HA vers le backchannel RTSP du pont. Testé hors ligne ; à valider dans le navigateur et sur iPhone, puis retirer la carte maison. La caméra annonce une parole en alternat (`canTalk` sans `canTwoWay`) ([phase 73](../findings/phase73-nouvelle-architecture.md)) |
+| ✅ | Talkback natif Home Assistant | La caméra déclare `two_way_audio` : avec la préversion Labs de HA 2026.11 et en HTTPS, le lecteur natif offre le micro, relayé par le go2rtc de HA vers le backchannel RTSP du pont. Validé en réel le 09/12 dans le navigateur et sur iPhone ; cartes et panneau maison archivés en 0.5.0 ([archive](../archive/ha-cards/README.md)). La caméra annonce une parole en alternat (`canTalk` sans `canTwoWay`) ([phase 73](../findings/phase73-nouvelle-architecture.md)) |
 
 ## 3. Détection, enregistrement et relecture
 

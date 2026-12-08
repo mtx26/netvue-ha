@@ -2,16 +2,11 @@
 
 import asyncio
 import logging
-from pathlib import Path
 
-from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.typing import ConfigType
-from homeassistant.loader import async_get_integration
-from homeassistant.setup import async_when_setup
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
@@ -26,7 +21,6 @@ from .const import (
     CONF_STREAM_NAME,
     CONF_STREAM_URL,
     DOMAIN,
-    SETTINGS_PANEL_PATH,
     CONF_TURN_ENABLED,
     CONF_TURN_KEY_ID,
     CONF_TURN_API_TOKEN,
@@ -46,13 +40,6 @@ PLATFORMS = [
     Platform.BUTTON,
 ]
 
-FRONTEND_URL = "/netvue_local/frontend"
-CARD_MODULE = "netvue-camera-card.js"
-SETTINGS_PANEL_MODULE = "netvue-settings-panel.js"
-_FRONTEND_DIR = Path(__file__).parent / "frontend"
-_STATIC_PATH_KEY = f"{DOMAIN}_frontend_static_path_registered"
-_FRONTEND_MODULE_REQUESTED_KEY = f"{DOMAIN}_frontend_module_requested"
-_FRONTEND_MODULE_REGISTERED_KEY = f"{DOMAIN}_frontend_module_registered"
 _MANAGED_SECTIONS = "_managed_sections"
 _TOKEN_CONFIGURED = "turn_token_configured"
 
@@ -173,48 +160,6 @@ def async_get_settings(hass: HomeAssistant) -> NetvueSettings:
     if SETTINGS_STORAGE_KEY not in hass.data:
         hass.data[SETTINGS_STORAGE_KEY] = NetvueSettings(hass)
     return hass.data[SETTINGS_STORAGE_KEY]
-
-
-async def _async_register_frontend(hass: HomeAssistant, _component: str) -> None:
-    if hass.data.get(_FRONTEND_MODULE_REGISTERED_KEY):
-        return
-
-    from homeassistant.components import frontend, panel_custom
-
-    version = (await async_get_integration(hass, DOMAIN)).version
-    frontend.add_extra_js_url(hass, f"{FRONTEND_URL}/{version}/{CARD_MODULE}")
-    # Hidden admin page opened by the camera card settings button (no sidebar entry).
-    await panel_custom.async_register_panel(
-        hass,
-        frontend_url_path=SETTINGS_PANEL_PATH,
-        webcomponent_name="netvue-settings-panel",
-        module_url=f"{FRONTEND_URL}/{version}/{SETTINGS_PANEL_MODULE}",
-        require_admin=True,
-        config_panel_domain=DOMAIN,
-    )
-    hass.data[_FRONTEND_MODULE_REGISTERED_KEY] = True
-
-
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the Netvue Lovelace card once per Home Assistant instance."""
-    if not hass.data.get(_STATIC_PATH_KEY):
-        version = (await async_get_integration(hass, DOMAIN)).version
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(
-                f"{FRONTEND_URL}/{version}",
-                str(_FRONTEND_DIR),
-                cache_headers=False,
-            )]
-        )
-        hass.data[_STATIC_PATH_KEY] = True
-
-    if "frontend" in hass.config.components:
-        await _async_register_frontend(hass, "frontend")
-    elif not hass.data.get(_FRONTEND_MODULE_REQUESTED_KEY):
-        hass.data[_FRONTEND_MODULE_REQUESTED_KEY] = True
-        # Frontend is optional; wait for it if it loads after this integration.
-        async_when_setup(hass, "frontend", _async_register_frontend)
-    return True
 
 
 def _managed_camera(entry: ConfigEntry) -> tuple[str, str]:

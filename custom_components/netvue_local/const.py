@@ -16,4 +16,3 @@ GLOBAL_SETTINGS_DEFAULTS = {
 }
 SETTINGS_STORAGE_KEY = f"{DOMAIN}.settings"
 
-SETTINGS_PANEL_PATH = "netvue-settings"

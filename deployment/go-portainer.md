@@ -82,12 +82,11 @@ l'API du pont restent sur `127.0.0.1`.
    temporaires au navigateur.
 3. Mets aussi à jour **Netvue Local** dans HACS. Redémarre Home Assistant
    après la mise à jour ; si l'intégration était déjà à jour, recharge son
-   entrée. Le lecteur WebRTC est toujours actif, sans option : ajoute la carte
-   Lovelace `netvue-camera-card` (`type: custom:netvue-camera-card`,
-   `entity: camera.…`) au tableau de bord.
+   entrée. Active **Paramètres → Système → Labs → Two-way audio** pour le
+   micro du lecteur natif.
 4. Sur ton téléphone, coupe le Wi-Fi et ouvre **la même URL HTTPS Home
-   Assistant** en 4G/5G. Ouvre la caméra, maintiens le bouton micro
-   de la carte enfoncé et autorise le micro. Vérifie que le son est audible sur le haut-parleur de la
+   Assistant** en 4G/5G. Ouvre la caméra, active le micro du lecteur et
+   autorise le micro. Vérifie que le son est audible sur le haut-parleur de la
    caméra. L'activité TURN du tableau de bord Cloudflare ou le type
    `relay` du couple ICE sélectionné dans les diagnostics WebRTC du
    navigateur confirme l'usage du relais.

@@ -1,13 +1,13 @@
 {
   "domain": "netvue_local",
   "name": "Netvue Local",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "documentation": "https://github.com/mtx26/netvue-ha",
   "issue_tracker": "https://github.com/mtx26/netvue-ha/issues",
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["http", "stream"],
-  "after_dependencies": ["frontend", "go2rtc"],
+  "dependencies": ["stream"],
+  "after_dependencies": ["go2rtc"],
   "integration_type": "device",
   "iot_class": "local_polling"
 }

@@ -50,7 +50,7 @@ réévaluer à chaque montée de version HA.
 
 Couverture : config flow manuelle, découverte LAN, validation, options,
 entités, image caméra, disponibilité, panne du gestionnaire, rechargement,
-suppression, direct et micro laissés au go2rtc de HA avec le TURN du pont, migration des anciennes options, diagnostics (capteurs). Les modules de la carte sont testés par `node --test tests/frontend/*.test.mjs`.
+suppression, direct et micro laissés au go2rtc de HA avec le TURN du pont, migration des anciennes options, diagnostics (capteurs).
 
 ## Simulateur Netvue
 

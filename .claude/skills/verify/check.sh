@@ -30,13 +30,11 @@ changed=$(printf '%s\n%s\n' "$changed" "$(git ls-files --others --exclude-standa
 touched() { grep -Eq "$1" <<<"$changed"; }
 
 if [ "$mode" = full ] || [ -z "$changed" ]; then
-  everything=1 areas=" go ha card workflows deploy"
+  everything=1 areas=" go ha workflows deploy"
 else
   everything=0 areas=
   touched '\.go$|^go\.(mod|sum)$|/testdata/|^scripts/ci/' && areas+=" go"
-  ha_files=$(grep '^custom_components/' <<<"$changed" | grep -v '/frontend/')
-  { [ -n "$ha_files" ] || touched '^tests/.*\.py$|^tests/requirements|^scripts/.*\.py$'; } && areas+=" ha"
-  touched '^custom_components/netvue_local/frontend/|^tests/frontend/' && areas+=" card"
+  { touched '^custom_components/' || touched '^tests/.*\.py$|^tests/requirements|^scripts/.*\.py$'; } && areas+=" ha"
   touched '^\.github/workflows/' && areas+=" workflows"
   touched '^deployment/|^Dockerfile$|^\.dockerignore$|^tests/test_portainer_config\.py$' && areas+=" deploy"
 fi
@@ -118,8 +116,6 @@ if has ha || has deploy; then
     results+=("FAIL  no Python with homeassistant+pytest (NETVUE_HA_PYTHON=${NETVUE_HA_PYTHON:-unset}; see docs/testing.md)")
   fi
 fi
-
-has card && step "card (node --test)" node --test tests/frontend/*.test.mjs
 
 if has workflows; then
   if command -v actionlint >/dev/null; then step actionlint actionlint .github/workflows/*.yml

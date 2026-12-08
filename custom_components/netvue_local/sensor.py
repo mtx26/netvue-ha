@@ -83,7 +83,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
     def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_diagnostic"
-        self._entry_id = entry.entry_id
 
     @property
     def available(self) -> bool:
@@ -103,7 +102,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
         if data.session:
             if (health := data.session.health) is not None:
                 attributes.update({
-                    "netvue_entry_id": self._entry_id,
                     "connection_state": health.state,
                     "last_frame_at": health.last_frame_at,
                     "reconnection_count": health.reconnection_count,

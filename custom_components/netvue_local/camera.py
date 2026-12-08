@@ -21,7 +21,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_HOST, CONF_STREAM_URL
+from .const import CONF_STREAM_URL
 from .coordinator import NetvueCoordinator, NetvueEntity
 from .turn import TurnCredentials, async_get_turn_credentials
 
@@ -76,19 +76,10 @@ class NetvueCamera(NetvueEntity, Camera):
         self._attr_unique_id = entry.entry_id
         self._url = entry.options.get(CONF_STREAM_URL, entry.data[CONF_STREAM_URL])
         self._entry = entry
-        self._host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
-        self._entry_id = entry.entry_id
         # None while TURN is disabled; refreshed while the entity lives.
         self._turn = turn
         self._turn_refresh: asyncio.Task | None = None
         self.stream_options[CONF_RTSP_TRANSPORT] = "tcp"
-
-    @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        return {
-            "netvue_entry_id": self._entry_id,
-            "netvue_host": self._host,
-        }
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

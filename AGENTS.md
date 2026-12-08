@@ -11,8 +11,8 @@ Passerelle locale Netvue Vigil LAN → serveur RTSP du pont → Home Assistant
 - Go : `cmd/netvue-bridge/` (commandes), `internal/netvue/` (protocole et
   médias, simulateur `netvuetest`), `internal/manager/` (sessions
   multi-caméra, API, TURN, talkback par backchannel RTSP).
-- Python : intégration HA `custom_components/netvue_local/` (carte JS dans
-  `frontend/`). Détection, enregistrement et relecture : Frigate (stack).
+- Python : intégration HA `custom_components/netvue_local/` (lecteur et micro
+  natifs de HA). Détection, enregistrement et relecture : Frigate (stack).
 - Déploiement Docker/Portainer : `deployment/`, `Dockerfile`.
 - `archive/` : code retiré (ancienne passerelle Python, WebRTC du pont, IA
   et enregistrement maison), historique uniquement.
@@ -60,8 +60,8 @@ Ordre de décision : **REUSE → REPLACE → SIMPLIFY → IMPLEMENT**.
   vérifier l'intégration lorsque plusieurs composants sont concernés.
 - Stratégie et commandes : [docs/testing.md](docs/testing.md). Avant de
   conclure, exécuter au minimum les contrôles CI des zones modifiées : Go
-  (`go vet`, `go test`, `go test -race`), HA (`ruff`, `pytest`), carte
-  (`node --test`), workflows (`actionlint`).
+  (`go vet`, `go test`, `go test -race`), HA (`ruff`, `pytest`), workflows
+  (`actionlint`).
 - Ne pas ignorer un test intermittent parce qu'un rejeu réussit. Un fuzz en
   échec conserve son entrée `testdata/fuzz/…` comme test de régression.
 - Un test synthétique ne prouve ni la compatibilité réelle ni la stabilité

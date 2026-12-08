@@ -35,7 +35,7 @@ plus. Pour localiser appelants et dépendances, commencer par
    médias ou la concurrence sont touchés) et rapporter les étapes `FAIL`
    et `skip`.
 5. **Contrats** : API Go (`internal/manager/http.go`) ↔ client HA
-   (`bridge_api.py`) ↔ carte (`frontend/`) ; options, migrations,
+   (`bridge_api.py`) ; options, migrations,
    traductions `en`/`fr`.
 6. **Protocole et médias** : cohérence avec `docs/netvue-protocol.md` et la
    spécification ; une affirmation nouvelle a un niveau de preuve. Pour un

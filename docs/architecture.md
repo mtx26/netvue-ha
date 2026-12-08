@@ -39,18 +39,14 @@ vidéo attend notamment les paramètres SPS/PPS et une image IDR ; les détails
 et limites des horloges sont documentés dans la
 [spécification LAN](./netvue-lan-client-spec.md).
 
-Le lecteur interactif est unique : la carte Lovelace `netvue-camera-card`
-(`custom_components/netvue_local/frontend/`). Elle ouvre une seule connexion
-WebRTC par les commandes `camera/webrtc/*` de l'entité, servies par le **go2rtc
-intégré à Home Assistant** depuis le RTSP du pont : vidéo `recvonly`, audio
-`sendrecv` (son de la caméra reçu, micro envoyé). L'intégration n'enregistre
-aucun fournisseur WebRTC ; elle ajoute seulement les serveurs TURN du pont à
-la configuration ICE ([phase 73](../findings/phase73-nouvelle-architecture.md)).
+Le lecteur est celui de Home Assistant : ses commandes `camera/webrtc/*` sont
+servies par le **go2rtc intégré à HA** depuis le RTSP du pont. La caméra
+déclare `two_way_audio` : avec la préversion Labs de HA 2026.11 et en HTTPS,
+le lecteur offre le micro. L'intégration n'enregistre aucun fournisseur WebRTC
+ni carte ; elle ajoute seulement les serveurs TURN du pont à la configuration
+ICE ([phase 73](../findings/phase73-nouvelle-architecture.md)).
 
-Push-to-talk : appui = `replaceTrack(micro)`, relâchement = `replaceTrack(null)`,
-sans renégociation ; la carte coupe localement le son de la caméra pendant
-l'appui (une autre carte de la même caméra ouverte ailleurs continue de le
-jouer). go2rtc relaie le micro Opus au backchannel RTSP du pont. Le pont ouvre
+go2rtc relaie le micro Opus au backchannel RTSP du pont. Le pont ouvre
 la parole au premier paquet (`LiveTalkback`, direction `Q5 P=[3]`), convertit
 l'Opus en AAC-LC/ADTS avec FFmpeg, la referme après 1 s sans paquet
 (`P=[1]`) ; un seul locuteur à la fois, 60 s de parole continue au plus. Aucune

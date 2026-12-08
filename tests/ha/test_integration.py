@@ -6,7 +6,6 @@ Run from the repository root; see tests/ha/harness.py for the isolation model.
 import asyncio
 import json
 from io import BytesIO
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -15,7 +14,6 @@ import probatio
 from homeassistant.components import camera, websocket_api
 from homeassistant.components.camera.webrtc import DATA_WEBRTC_PROVIDERS
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import EVENT_COMPONENT_LOADED
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.exceptions import HomeAssistantError
@@ -866,68 +864,3 @@ class WebRTCTests(HassTestCase):
         self.assertEqual(set(entry.options), {"host", "stream_name", "stream_url"})
         self.assertEqual(self.providers(), set())
 
-
-class FrontendTests(HassTestCase):
-    async def test_card_is_served_once_for_all_entries(self):
-        self.hass.config.components.add("frontend")
-        with patch("homeassistant.components.frontend.add_extra_js_url") as add_js, patch(
-            "homeassistant.components.http.HomeAssistantHTTP.async_register_static_paths",
-            new_callable=AsyncMock,
-        ) as register, patch(
-            "homeassistant.components.panel_custom.async_register_panel",
-            new_callable=AsyncMock,
-        ) as register_panel:
-            await self.create_entry()
-            await self.create_entry(host=OTHER_HOST, name="Other")
-            await self.hass.async_block_till_done()
-        register.assert_awaited_once()
-        (config,) = register.await_args.args[0]
-        self.assertRegex(config.url_path, r"^/netvue_local/frontend/\d+\.\d+\.\d+$")
-        for module in (
-            "netvue-camera-card.js",
-            "netvue-camera-wall-card.js",
-            "netvue-camera-status-card.js",
-            "card-editors.js",
-            "netvue-settings-panel.js",
-        ):
-            self.assertTrue((Path(config.path) / module).is_file())
-        register_panel.assert_awaited_once()
-        panel = register_panel.await_args.kwargs
-        self.assertEqual(panel["frontend_url_path"], "netvue-settings")
-        self.assertEqual(panel["webcomponent_name"], "netvue-settings-panel")
-        self.assertEqual(panel["module_url"], f"{config.url_path}/netvue-settings-panel.js")
-        self.assertTrue(panel["require_admin"])
-        self.assertEqual(panel["config_panel_domain"], DOMAIN)
-        self.assertNotIn("sidebar_title", panel)
-        self.assertEqual(
-            [call.args[1] for call in add_js.call_args_list],
-            [f"{config.url_path}/netvue-camera-card.js"],
-        )
-
-    async def test_card_module_is_registered_when_frontend_loads_later(self):
-        with patch("homeassistant.components.frontend.add_extra_js_url") as add_js, patch(
-            "homeassistant.components.http.HomeAssistantHTTP.async_register_static_paths",
-            new_callable=AsyncMock,
-        ), patch(
-            "homeassistant.components.panel_custom.async_register_panel",
-            new_callable=AsyncMock,
-        ) as register_panel:
-            await self.create_entry()
-            add_js.assert_not_called()
-            register_panel.assert_not_called()
-
-            self.hass.config.components.add("frontend")
-            self.hass.bus.async_fire(
-                EVENT_COMPONENT_LOADED, {"component": "frontend"}
-            )
-            await self.hass.async_block_till_done()
-
-        register_panel.assert_awaited_once()
-        add_js.assert_called_once()
-        self.assertRegex(add_js.call_args.args[1],
-                         r"^/netvue_local/frontend/\d+\.\d+\.\d+/netvue-camera-card\.js$")
-
-    async def test_headless_install_skips_the_extra_module(self):
-        with patch("homeassistant.components.frontend.add_extra_js_url") as add_js:
-            await self.create_entry()
-        add_js.assert_not_called()

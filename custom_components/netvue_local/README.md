@@ -60,10 +60,6 @@ indisponible avec un pont antérieur à 0.4.2. Sous 3 images/s, la caméra
 n'envoie que des images-clés. L'intégration exige Home Assistant 2026.11. Le niveau Wi-Fi annoncé par la caméra
 n'est pas exposé : son unité est inconnue et les caméras testées annoncent 0.
 
-Le micro du lecteur natif (Labs **Two-way audio**, Home Assistant 2026.11 ou
-plus, ouvert en HTTPS) passe par le go2rtc de HA et le backchannel RTSP du
-pont.
-
 ### Détection d'objets : Frigate
 
 L'intégration ne fait pas de détection d'objets (ni IA, ni zones, ni
@@ -119,113 +115,29 @@ toute demande explicite de 80 × 80, pas uniquement à ce badge. Les autres
 captures ne sont pas rendues carrées et HA peut les réduire proportionnellement.
 Le flux vidéo principal n'est pas modifié.
 
-### Carte Lovelace `netvue-camera-card`
+### Lecteur et micro
 
-L'intégration sert la carte `netvue-camera-card` (dossier `frontend/`, sans
-étape de build) et l'ajoute automatiquement aux modules JS de Home Assistant,
-y compris si `frontend` se charge après l'intégration. Ajoutez-la à un tableau
-de bord :
+Le lecteur est celui de Home Assistant (carte **Image**, **Entité** ou boîte de
+dialogue de l'entité caméra) : vidéo, son et micro passent par le **go2rtc
+intégré à HA**, à partir du `stream_source` RTSP de l'entité. go2rtc doit être
+actif : il l'est avec `default_config:` ou une section `go2rtc:`.
 
-```yaml
-type: custom:netvue-camera-card
-entity: camera.ma_camera
-name: Entrée   # facultatif
-```
+Pour le micro, activer **Paramètres → Système → Labs → Two-way audio**
+(HA 2026.11 ou plus) et ouvrir HA en HTTPS. La caméra est en **demi-duplex** :
+son micro est coupé pendant que l'on parle. Plusieurs spectateurs peuvent
+regarder en même temps ; le pont n'accepte qu'un locuteur à la fois, ouvre la
+parole au premier paquet audio et la referme après 1 s de silence.
 
-La version 0.2.2 corrige le plantage `Illegal invocation` du lecteur. La
-version 0.2.3 ajoute le plein écran et deux cartes Lovelace complémentaires.
-La version 0.2.4 corrige l'ajout de la synthèse d'état sans configuration :
-elle détecte les entités Netvue liées au même appareil.
-La version 0.2.5 ajoute les éditeurs visuels des trois cartes.
-La version 0.2.6 versionne aussi le chemin des modules importés afin d'éviter
-qu'un ancien fichier JavaScript reste en cache après une mise à jour.
-La version 0.2.7 remplace les emojis des contrôles par des icônes SVG
-uniformes et place le microphone, le son puis le plein écran dans cet ordre.
-La version 0.2.8 corrige la sortie du plein écran et ajoute des flèches pour
-parcourir les caméras du mur sans quitter le plein écran.
-Le bouton plein écran permet de revenir au tableau de bord avec Échap ou en
-appuyant de nouveau sur le bouton. Il est désactivé si le navigateur ne prend
-pas cette fonction en charge.
+Le pont reçoit le micro en Opus sur le backchannel RTSP, le convertit en
+AAC-LC/ADTS (FFmpeg) et l'envoie sur la session Netvue supervisée, jamais une
+seconde session caméra. Validé en réel en décembre 2026 : son audible sur le
+haut-parleur, depuis le navigateur et l'iPhone.
 
-Après mise à jour, redémarrez Home Assistant puis rechargez complètement la
-page du tableau de bord si l'ancienne version reste en cache.
-
-Les trois cartes peuvent être ajoutées et configurées depuis l'éditeur visuel
-de Home Assistant, sans saisir de YAML : choix d'une caméra pour le lecteur,
-sélection multiple pour le mur et pour la synthèse d'état. Le YAML reste
-disponible pour les réglages avancés.
-
-La vidéo, le son de la caméra et le micro passent par le **go2rtc intégré à
-Home Assistant**, à partir du `stream_source` RTSP de l'entité, avec les
-commandes WebSocket natives (`camera/webrtc/offer`, `camera/webrtc/candidate`,
-`camera/webrtc/get_client_config`) ; l'intégration n'enregistre aucun
-fournisseur WebRTC ni commande WebSocket et ajoute seulement les serveurs TURN
-du pont à la configuration ICE (transmise par HA au navigateur et à go2rtc).
-go2rtc doit être actif : il l'est avec `default_config:` (configuration par
-défaut) ou une section `go2rtc:` ; sans lui, la carte n'a ni image ni micro et
-réessaie jusqu'à ce qu'il soit prêt. Le push-to-talk utilise la même connexion
-WebRTC que la vidéo (voir « Signalisation WebRTC »). La vidéo démarre seule,
-en sourdine si le navigateur l'exige. Le micro est relâché dès que le bouton,
-la page, la fenêtre ou la connexion se ferme. Le navigateur demande
-l'autorisation du micro ; HTTPS est requis hors de `localhost`.
-
-La caméra déclare aussi la capacité native HA `two_way_audio` : le lecteur
-natif offre le micro avec la préversion Labs et en HTTPS. RTSP et
-`stream_source` restent disponibles pour les intégrations externes. Les anciennes options
-`webrtc_enabled` et `experimental_talkback` sont retirées silencieusement des
-entrées existantes.
-
-### Mur multi-caméras `netvue-camera-wall-card`
-
-Le mur affiche plusieurs lecteurs `netvue-camera-card` dans une grille qui
-s'adapte à la largeur disponible :
-
-```yaml
-type: custom:netvue-camera-wall-card
-entities:
-  - camera.entree
-  - camera.garage
-```
-
-Chaque caméra ouvre son propre lecteur WebRTC et conserve les commandes audio,
-micro et plein écran. En plein écran, les flèches latérales parcourent les
-caméras dans l'ordre de la liste, avec retour au début ou à la fin.
-Afficher plusieurs flux simultanément augmente
-l'utilisation du réseau et des ressources ; limiter la liste aux caméras à
-surveiller en même temps.
-
-### Synthèse d'état `netvue-camera-status-card`
-
-La synthèse regroupe la disponibilité, la session et, facultativement, le
-diagnostic de chaque caméra. Les identifiants ci-dessous sont des exemples :
-remplacez-les par les entités réellement créées dans Home Assistant.
-
-```yaml
-type: custom:netvue-camera-status-card
-cameras:
-  - camera: camera.entree
-    unavailable: binary_sensor.entree_camera_indisponible
-    session: sensor.entree_etat_de_la_session
-    diagnostic: sensor.entree_diagnostic_camera
-```
-
-`camera` et `unavailable` sont requis ; `session` et `diagnostic` sont
-facultatifs. Le compteur « disponibles » repose sur le capteur
-**Caméra indisponible**. Sans bloc `cameras`, la carte tente de retrouver
-automatiquement les entités liées à chaque caméra Netvue.
-
-La caméra Netvue est traitée en **demi-duplex** : le son de la caméra est
-coupé pendant que l'on parle. Plusieurs spectateurs peuvent regarder en même
-temps ; le pont n'accepte qu'un locuteur à la fois. En cas de
-coupure, la carte se reconnecte (1 s, 2 s, 4 s, 3 tentatives) puis affiche un
-bouton « Réessayer ».
-
-Le pont reçoit le microphone en Opus sur le backchannel RTSP, le convertit en
-AAC-LC/ADTS et l'envoie sur la session Netvue supervisée, jamais une seconde
-session caméra ; FFmpeg est nécessaire. Il ouvre la parole au premier paquet
-audio et la referme après 1 s de silence. **Non validé sur matériel** : la
-restitution par le haut-parleur de la caméra n'a jamais été confirmée ; seuls
-des essais synthétiques et des tests de la carte avec faux navigateur existent.
+Les cartes maison `netvue-camera-card`, `netvue-camera-wall-card`,
+`netvue-camera-status-card` et le panneau de réglages ont été retirés en 0.5.0
+([archive](../../archive/ha-cards/README.md)) : remplacer les cartes
+`custom:netvue-*` des tableaux de bord par des cartes caméra de HA. Les
+réglages caméra et TURN sont dans **Configurer**.
 
 La commande Go expérimentale `talk` lit un fichier AAC préencodé dans une
 session distincte et bornée ; elle ne fait pas partie du parcours HA et ne doit
@@ -250,9 +162,7 @@ et le jeton API TURN sont gardés dans le stockage privé de HA (jamais exposés
 ni journalisés) et renvoyés au pont, qui ne les garde qu'en mémoire, au
 démarrage de HA et après chaque redémarrage du pont. Les versions antérieures
 ne gardaient pas le jeton dans HA : après la mise à jour, ressaisissez-le une
-fois dans les Paramètres globaux. Les tests sont synthétiques : ils ne
-prouvent ni l'acceptation du talkback par la caméra ni la restitution audio
-réelle.
+fois dans les Paramètres globaux.
 
 Le paquet officiel
 [HA 2026.11.2](https://github.com/home-assistant/core/blob/2026.11.2/pyproject.toml)
