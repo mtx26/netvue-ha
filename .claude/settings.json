@@ -1,34 +1,4 @@
 {
-  "permissions": {
-    "allow": [
-      "Bash(go test *)",
-      "Bash(go vet *)",
-      "Bash(go build *)",
-      "Bash(go list *)",
-      "Bash(gofmt *)",
-      "Bash(graphify *)",
-      "Bash(bash .claude/skills/verify/check.sh *)",
-      "Bash(node --test *)",
-      "Bash(ruff check *)"
-    ],
-    "ask": [
-      "Bash(ssh *)",
-      "Bash(scp *)",
-      "Bash(rsync *)",
-      "Bash(git push *)",
-      "Bash(docker stack *)",
-      "Bash(docker service *)",
-      "Bash(docker context *)",
-      "Bash(docker --context *)",
-      "Bash(docker -H *)",
-      "PowerShell(ssh *)",
-      "PowerShell(scp *)",
-      "PowerShell(git push *)",
-      "PowerShell(docker stack *)",
-      "PowerShell(docker service *)",
-      "PowerShell(docker context *)"
-    ]
-  },
   "hooks": {
     "PreToolUse": [
       {

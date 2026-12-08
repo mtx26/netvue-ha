@@ -1,8 +1,7 @@
 # Netvue Bridge — instructions communes aux agents
 
 Source unique des instructions partagées par Claude Code, GitHub Copilot et
-Codex. Les fichiers propres à un outil (`CLAUDE.md`, `.claude/`,
-`.github/agents/`) ne répètent pas ces règles : ils y renvoient.
+Codex. Les fichiers propres à un outil y renvoient au lieu de les répéter.
 
 ## Projet
 
@@ -17,8 +16,9 @@ Passerelle locale Netvue Vigil LAN → H.264/RTSP (MediaMTX) → Home Assistant.
 - `archive/` : ancienne passerelle Python, historique uniquement.
 - `docs/` : documentation active ; `findings/` : rapports de phase.
 
-Le logiciel doit rester simple, fiable, performant, économe, facile à
-installer avec Portainer, multi-caméra et facile à maintenir.
+Le logiciel doit rester simple et lisible, fiable et performant, économe,
+facile à configurer et à installer avec Portainer, multi-caméra, facile à
+maintenir et à faire évoluer.
 **Objectif : la solution la plus simple qui répond correctement au besoin ;
 qualité et fiabilité prioritaires.**
 
@@ -44,8 +44,8 @@ Ordre de décision : **REUSE → REPLACE → SIMPLIFY → IMPLEMENT**.
 - Ne pas refactoriser pour rendre différent : chaque changement apporte un
   bénéfice concret (simplicité, fiabilité, performance, lisibilité,
   maintenabilité).
-- Ne pas reproduire les anciennes architectures, budgets et superviseurs
-  expérimentaux.
+- Ne pas reproduire automatiquement les anciennes architectures, budgets,
+  superviseurs et mécanismes expérimentaux.
 - Commenter uniquement les comportements non évidents.
 
 ## Tests et vérification
@@ -122,7 +122,8 @@ les rapports existants. Distinguer :
 3. les choix propres à l'implémentation Go ;
 4. les hypothèses non vérifiées.
 
-Ne jamais remplacer une information vérifiée par une supposition ni inventer
+Préserver les comportements de protocole vérifiés. Ne jamais remplacer une
+information vérifiée par une supposition ni inventer
 un champ, une constante ou une structure. Une chaîne trouvée dans un binaire
 est un indice, pas une communication observée. Si une découverte vérifiée
 contredit la documentation, mettre à jour les documents concernés.

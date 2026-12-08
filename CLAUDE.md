@@ -17,8 +17,6 @@ ce qui est propre à Claude Code.
 
 ## Workflows
 
-Lire `docs/roadmap.md` et les docs concernées avant une tâche importante.
-
 - **Debugging** : `superpowers:systematic-debugging`. Reproduire d'abord par
   un test (simulateur `netvuetest`, injection de pannes, fuzz, `-race`),
   localiser la première étape où le comportement diverge, confier les
@@ -52,6 +50,6 @@ Lire `docs/roadmap.md` et les docs concernées avant une tâche importante.
   `pytest-xdist` ; `/verify` le détecte (`NETVUE_HA_PYTHON` pour forcer).
 - gopls charge le workspace en ~100 s : le premier appel LSP d'une session
   peut expirer (60 s) ; le relancer une fois.
-- FFmpeg et MediaMTX Windows sont dans `tools/` (ignoré par Git) ;
-  `/verify full` les utilise pour les tests d'intégration. `-race` fonctionne
-  (CGO avec le gcc MSYS2).
+- `-race` fonctionne (CGO avec le gcc MSYS2). Les tests d'intégration
+  FFmpeg/MediaMTX échouent sous Windows même machine au repos (constaté le
+  30/11) : ils ne font foi qu'en CI Linux.
