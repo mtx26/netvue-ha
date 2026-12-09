@@ -156,7 +156,8 @@ class CameraFlowTests(HassTestCase):
         result = await self.hass.config_entries.subentries.async_configure(
             result["flow_id"], {"name": "Cuisine", "host": OTHER_HOST})
         self.assertEqual(result["type"], "create_entry")
-        self.assertEqual((result["title"], result["data"]), ("Cuisine", {"host": OTHER_HOST}))
+        self.assertEqual((result["title"], result["data"]),
+                         ("Cuisine", {"host": OTHER_HOST, "quality": "hd"}))
         await self.hass.async_block_till_done()
         self.assertEqual(list(self.bridge.cameras), [OTHER_HOST])
         self.assertEqual(self.bridge.cameras[OTHER_HOST]["stream_name"], "netvue_192_168_10_3")
@@ -217,6 +218,32 @@ class CameraFlowTests(HassTestCase):
         entity = camera.get_camera_from_entity_id(self.hass, before)
         self.assertEqual(await entity.stream_source(),
                          "rtsp://127.0.0.1:8554/netvue_192_168_10_3")
+
+    async def test_quality_change_restarts_the_session_in_that_quality(self):
+        cam = await self.create_entry(name="Entrée")
+        before = self.entity_id(cam, "camera")
+        manager = self.hass.config_entries.subentries
+
+        async def reconfigure(quality):
+            result = await manager.async_init(
+                (cam.entry.entry_id, "camera"),
+                context={"source": "reconfigure", "subentry_id": cam.id})
+            quality_field = next(field for field in _fields(result) if field["name"] == "quality")
+            self.assertEqual(quality_field["selector"]["select"]["options"], ["hd", "sd"])
+            result = await manager.async_configure(
+                result["flow_id"], {"name": "Entrée", "host": HOST, "quality": quality})
+            self.assertEqual(result["reason"], "reconfigure_successful")
+            await self.hass.async_block_till_done()
+
+        self.bridge.added.clear()
+        await reconfigure("sd")
+        self.assertEqual(self.bridge.cameras[HOST]["quality"], "sd")
+        await reconfigure("hd")
+        self.assertEqual(self.bridge.cameras[HOST]["quality"], "hd")
+        # HD is the bridge default: a bridge older than the setting still accepts it.
+        self.assertEqual([body.get("quality") for body in self.bridge.added], ["sd", None])
+        self.assertEqual(self.entity_id(cam, "camera"), before)
+        self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
 
     async def test_removed_camera_loses_its_session_device_and_entities(self):
         cam = await self.create_entry()

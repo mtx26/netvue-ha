@@ -24,7 +24,8 @@ from .alerts import (
 )
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
 from .const import (
-    BRIDGE_TITLE, CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA,
+    BRIDGE_TITLE, CONF_HOST, CONF_QUALITY, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN,
+    QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
 )
 from .frigate import TRACKED_OBJECTS
 from .rtsp import validate_host
@@ -162,6 +163,11 @@ class AlertsOptionsFlow(OptionsFlow):
         )
 
 
+_QUALITY = SelectSelector(SelectSelectorConfig(
+    options=[QUALITY_HD, QUALITY_SD], translation_key=CONF_QUALITY,
+    mode=SelectSelectorMode.LIST))
+
+
 class CameraSubentryFlow(ConfigSubentryFlow):
     """Add a camera found by the bridge's LAN discovery or typed in, or change one."""
 
@@ -189,7 +195,8 @@ class CameraSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             name, host, error = self._check(user_input)
             if not error:
-                return self.async_create_entry(title=name, data={CONF_HOST: host}, unique_id=host)
+                return self.async_create_entry(title=name, unique_id=host, data={
+                    CONF_HOST: host, CONF_QUALITY: user_input[CONF_QUALITY]})
             errors["base"] = error
         if self._found is None:
             configured = {subentry.data[CONF_HOST]
@@ -208,6 +215,7 @@ class CameraSubentryFlow(ConfigSubentryFlow):
                 vol.Required(CONF_HOST): SelectSelector(SelectSelectorConfig(
                     options=self._found, custom_value=True,
                     mode=SelectSelectorMode.DROPDOWN)),
+                vol.Required(CONF_QUALITY, default=QUALITY_HD): _QUALITY,
             }), user_input or {CONF_HOST: self._found[0] if len(self._found) == 1 else None}),
         )
 
@@ -219,15 +227,18 @@ class CameraSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             name, host, error = self._check(user_input, subentry.subentry_id)
             if not error:
-                # The update reloads the entry, which moves the bridge session.
+                # The update reloads the entry, which moves or restarts the bridge session.
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=name, unique_id=host,
-                    data={**subentry.data, CONF_HOST: host})
+                    data={**subentry.data, CONF_HOST: host,
+                          CONF_QUALITY: user_input[CONF_QUALITY]})
             errors["base"] = error
         return self.async_show_form(
             step_id="reconfigure", errors=errors,
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
                 vol.Required(CONF_NAME): str,
                 vol.Required(CONF_HOST): str,
+                vol.Required(CONF_QUALITY, default=subentry.data.get(CONF_QUALITY, QUALITY_HD)):
+                    _QUALITY,
             }), user_input or {CONF_NAME: subentry.title, CONF_HOST: subentry.data[CONF_HOST]}),
         )

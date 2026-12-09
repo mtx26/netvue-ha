@@ -49,23 +49,27 @@
           "description": "Le pont a cherché sur le réseau local : choisissez une caméra ou tapez son adresse IPv4. Sa session démarre aussitôt.",
           "data": {
             "name": "Nom",
-            "host": "Adresse IPv4 de la caméra"
+            "host": "Adresse IPv4 de la caméra",
+            "quality": "Qualité vidéo"
           },
           "data_description": {
             "name": "Nom de l'appareil caméra dans Home Assistant.",
-            "host": "Adresse IPv4 privée (192.168.x.y, 10.x.y.z ou 172.16–31.x.y). Un bail DHCP fixe est conseillé."
+            "host": "Adresse IPv4 privée (192.168.x.y, 10.x.y.z ou 172.16–31.x.y). Un bail DHCP fixe est conseillé.",
+            "quality": "HD : 1080p. SD seulement : 360p pour tous les flux (direct, enregistrement, détection), environ cinq fois moins de données, pour une caméra dont le Wi-Fi décroche en HD."
           }
         },
         "reconfigure": {
           "title": "Modifier la caméra",
-          "description": "Une nouvelle adresse arrête l'ancienne session du pont et en démarre une nouvelle.",
+          "description": "Une nouvelle adresse ou qualité redémarre la session du pont.",
           "data": {
             "name": "Nom",
-            "host": "Adresse IPv4 de la caméra"
+            "host": "Adresse IPv4 de la caméra",
+            "quality": "Qualité vidéo"
           },
           "data_description": {
             "name": "Nom de l'appareil caméra dans Home Assistant.",
-            "host": "Adresse IPv4 privée (192.168.x.y, 10.x.y.z ou 172.16–31.x.y). Un bail DHCP fixe est conseillé."
+            "host": "Adresse IPv4 privée (192.168.x.y, 10.x.y.z ou 172.16–31.x.y). Un bail DHCP fixe est conseillé.",
+            "quality": "HD : 1080p. SD seulement : 360p pour tous les flux (direct, enregistrement, détection), environ cinq fois moins de données, pour une caméra dont le Wi-Fi décroche en HD."
           }
         }
       },
@@ -186,6 +190,12 @@
         "car": "Voiture",
         "dog": "Chien",
         "cat": "Chat"
+      }
+    },
+    "quality": {
+      "options": {
+        "hd": "HD (1080p)",
+        "sd": "SD seulement (360p, Wi-Fi faible)"
       }
     }
   }

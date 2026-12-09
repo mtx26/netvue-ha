@@ -49,23 +49,27 @@
           "description": "The bridge searched the local network: pick a camera or type its IPv4 address. Its session starts right away.",
           "data": {
             "name": "Name",
-            "host": "Camera IPv4 address"
+            "host": "Camera IPv4 address",
+            "quality": "Video quality"
           },
           "data_description": {
             "name": "Name of the camera device in Home Assistant.",
-            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended."
+            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended.",
+            "quality": "HD: 1080p. SD only: 360p for every stream (live, recording, detection), about five times less data, for a camera whose Wi-Fi drops in HD."
           }
         },
         "reconfigure": {
           "title": "Change the camera",
-          "description": "A new address stops the old bridge session and starts a new one.",
+          "description": "A new address or quality restarts the bridge session.",
           "data": {
             "name": "Name",
-            "host": "Camera IPv4 address"
+            "host": "Camera IPv4 address",
+            "quality": "Video quality"
           },
           "data_description": {
             "name": "Name of the camera device in Home Assistant.",
-            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended."
+            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended.",
+            "quality": "HD: 1080p. SD only: 360p for every stream (live, recording, detection), about five times less data, for a camera whose Wi-Fi drops in HD."
           }
         }
       },
@@ -186,6 +190,12 @@
         "car": "Car",
         "dog": "Dog",
         "cat": "Cat"
+      }
+    },
+    "quality": {
+      "options": {
+        "hd": "HD (1080p)",
+        "sd": "SD only (360p, weak Wi-Fi)"
       }
     }
   }

@@ -17,6 +17,7 @@ import (
 type addCameraRequest struct {
 	Host       string `json:"host"`
 	StreamName string `json:"stream_name"`
+	Quality    string `json:"quality"`
 }
 
 func (manager *Manager) Handler() http.Handler {
@@ -161,7 +162,7 @@ func (manager *Manager) handleAddCamera(w http.ResponseWriter, r *http.Request) 
 	if r.Context().Err() != nil {
 		return
 	}
-	camera, added, err := manager.AddCamera(request.Host, request.StreamName)
+	camera, added, err := manager.AddCamera(request.Host, request.StreamName, request.Quality)
 	if err != nil {
 		writeManagerError(w, err)
 		return

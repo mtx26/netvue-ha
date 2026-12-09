@@ -39,7 +39,7 @@ func TestManagerCloseRacesWithLifecycleOperations(t *testing.T) {
 			ctx := context.Background()
 			for range 50 {
 				for _, err := range []error{
-					func() error { _, _, err := manager.AddCamera(host, name); return err }(),
+					func() error { _, _, err := manager.AddCamera(host, name, ""); return err }(),
 					func() error { _, err := manager.StopCamera(ctx, host); return err }(),
 					func() error { _, _, err := manager.StartCamera(host); return err }(),
 					func() error { _, err := manager.DeleteCamera(ctx, host); return err }(),
@@ -69,7 +69,7 @@ func TestManagerCloseRacesWithLifecycleOperations(t *testing.T) {
 	if got := active.Load(); got != 0 {
 		t.Fatalf("%d sessions still running after Close returned", got)
 	}
-	if _, _, err := manager.AddCamera("192.168.10.200", "late"); !errors.Is(err, ErrManagerClosed) {
+	if _, _, err := manager.AddCamera("192.168.10.200", "late", ""); !errors.Is(err, ErrManagerClosed) {
 		t.Fatalf("AddCamera after Close = %v, want ErrManagerClosed", err)
 	}
 }
@@ -85,7 +85,7 @@ func TestManagerCloseHonorsCallerDeadlineThenCompletes(t *testing.T) {
 		<-release
 		return nil
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "slow"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "slow", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForSignal(t, started, "slow session")

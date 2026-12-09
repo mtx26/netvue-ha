@@ -24,7 +24,7 @@ chacune.
 | Action | Où | Effet |
 |---|---|---|
 | Ajouter | Page de l'intégration → **Ajouter une caméra** | Recherche LAN par le pont, liste des caméras trouvées non configurées ; saisie libre d'une IPv4 privée possible ; un nom. La session démarre aussitôt |
-| Renommer, changer l'IPv4 | ⋮ de la caméra → **Reconfigurer** | Changer l'IPv4 arrête l'ancienne session et démarre la nouvelle ; Frigate suit le nouveau flux |
+| Renommer, changer l'IPv4 ou la qualité | ⋮ de la caméra → **Reconfigurer** | Changer l'IPv4 arrête l'ancienne session et démarre la nouvelle ; Frigate suit le nouveau flux. Changer la qualité redémarre la session (voir ci-dessous) |
 | Supprimer | ⋮ de la caméra → **Supprimer** | Entités et appareil retirés, session du pont arrêtée |
 | Modifier ou désactiver TURN | ⋮ de l'entrée Netvue Bridge → **Reconfigurer** | ID de clé vide = TURN désactivé ; jeton vide = jeton enregistré conservé |
 | Supprimer l'intégration | ⋮ de l'entrée Netvue Bridge → **Supprimer** | Toutes les sessions du pont sont arrêtées |
@@ -36,9 +36,19 @@ Le nom du flux est tiré de l'adresse : `192.168.10.2` donne
 `netvue_192_168_10_2`, servi sur `rtsp://127.0.0.1:8554/netvue_192_168_10_2`
 (et `…_sd` pour le sous-flux). Aucune URL, aucun port ni identifiant n'est à
 saisir. Une même adresse ne peut être configurée qu'une fois.
-Changer l'IPv4 d'une caméra change donc le nom de son flux : mettre à jour
-ses chemins dans Frigate, qui n'est pas modifié automatiquement. Un bail
-DHCP fixe pour chaque caméra évite ce cas.
+Changer l'IPv4 d'une caméra change donc le nom de son flux ; Netvue Local
+fait suivre Frigate (voir [Frigate](frigate.md#ajout-automatique-des-caméras)).
+Un bail DHCP fixe pour chaque caméra évite ce cas.
+
+**Qualité vidéo** (ajout ou **Reconfigurer**) :
+
+- **HD (1080p)**, par défaut : deux sessions par caméra, le flux principal
+  1080p (environ 2 Mbit/s) et le sous-flux 360p `_sd` pour la détection ;
+- **SD seulement (360p, Wi-Fi faible)** : une seule session 360p (environ
+  0,3 Mbit/s), servie sous les deux noms. Direct, enregistrement et détection
+  sont en 360p ; Frigate n'a rien à changer. Pour une caméra qui décroche du
+  Wi-Fi en HD : sans vidéo elle reste joignable, avec deux flux elle sature
+  sa liaison (voir [Dépannage](depannage.md#caméra-qui-décroche-du-wi-fi)).
 
 La recherche LAN envoie une diffusion UDP sur le réseau de `NETVUE_SOURCE` et
 attend 2 s ; elle ne démarre aucune session. Une liste vide ne prouve pas
@@ -51,7 +61,7 @@ alors l'adresse.
 |---|---|---|
 | *(nom de la caméra)* | Caméra | Direct, son et micro par le go2rtc de HA ; image instantanée |
 | Caméra indisponible | Capteur binaire (problème) | `on` quand le flux RTSP du pont n'annonce pas de vidéo H.264 : pratique pour les alertes |
-| Détection Frigate indisponible | Capteur binaire (problème) | `on` quand le sous-flux `_sd`, sur lequel Frigate détecte, ne reçoit plus d'images ; inconnu sans sous-flux |
+| Détection Frigate indisponible | Capteur binaire (problème) | `on` quand le sous-flux `_sd`, sur lequel Frigate détecte, ne reçoit plus d'images ; inconnu sans sous-flux ou en SD seulement (le flux principal sert alors la détection) |
 | État de la session | Capteur (diagnostic) | `supervising`, `stopping`, `stopped`, `failed` ; attribut `error` en cas d'échec |
 | Diagnostic caméra | Capteur (diagnostic) | Cause lisible, voir ci-dessous |
 | Images par seconde | Capteur | Cadence publiée du flux principal ; sous 3, images-clés seules |

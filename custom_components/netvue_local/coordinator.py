@@ -5,7 +5,7 @@ from datetime import timedelta
 import logging
 from typing import NamedTuple
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -16,7 +16,8 @@ from .bridge_api import (
     async_get_cameras, async_set_turn, parse_camera,
 )
 from .const import (
-    CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA, UPDATE_INTERVAL,
+    CONF_HOST, CONF_QUALITY, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, QUALITY_HD,
+    SUBENTRY_CAMERA, UPDATE_INTERVAL,
 )
 from .rtsp import async_probe_stream, stream_url_for_host
 from .turn import UNAVAILABLE, TurnCredentials, async_get_turn_credentials
@@ -33,9 +34,13 @@ class CameraData(NamedTuple):
 def entry_settings(entry: ConfigEntry) -> tuple:
     """What a reload applies: TURN and the cameras, not Frigate's bookkeeping."""
     return dict(entry.data), {
-        subentry_id: (subentry.title, subentry.data[CONF_HOST])
+        subentry_id: (subentry.title, subentry.data[CONF_HOST], camera_quality(subentry))
         for subentry_id, subentry in entry.subentries.items()
     }
+
+
+def camera_quality(subentry: ConfigSubentry) -> str:
+    return subentry.data.get(CONF_QUALITY, QUALITY_HD)
 
 
 async def async_apply_turn(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -47,7 +52,8 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, CameraData]]):
     """Home Assistant is the source of truth: the bridge keeps nothing on disk.
 
     Each update adds the configured cameras missing from the bridge (all of them
-    after a bridge restart, which also lost TURN), stops the bridge sessions of
+    after a bridge restart, which also lost TURN) or there in another quality,
+    stops the bridge sessions of
     cameras no longer configured, then probes every RTSP stream. A failed
     session is reported, never restarted implicitly.
     """
@@ -104,11 +110,15 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, CameraData]]):
         errors: dict[str, str] = {}
         added = False
         for subentry_id, host in self.cameras.items():
+            quality = camera_quality(self.config_entry.subentries[subentry_id])
             try:
-                if host in bridge:
-                    sessions[subentry_id] = parse_camera(bridge[host], host)
+                if host in bridge and (session := parse_camera(bridge[host], host)).quality == quality:
+                    sessions[subentry_id] = session
                 else:
-                    sessions[subentry_id] = await async_add_camera(self.hass, host)
+                    if host in bridge:
+                        # The bridge keeps a camera's quality: a new one is a new session.
+                        await async_delete_camera(self.hass, host)
+                    sessions[subentry_id] = await async_add_camera(self.hass, host, quality)
                     added = True
             except BridgeError as exc:
                 errors[subentry_id] = str(exc)

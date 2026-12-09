@@ -15,6 +15,7 @@ from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .const import QUALITY_HD, QUALITY_SD
 from .rtsp import stream_name_for_host, stream_url_from_name, validate_host
 
 API_URL = "http://127.0.0.1:8765/api/v1"
@@ -63,8 +64,10 @@ class SessionStatus(NamedTuple):
     connection_port: int | None = None
     health: CameraHealth | None = None
     # SD stream Frigate detects on: connecting, connected or unavailable; None
-    # when the bridge runs without it (or predates it).
+    # when the bridge runs without it (or predates it), or serves it from an
+    # SD main stream.
     sub_stream: str | None = None
+    quality: str = QUALITY_HD
 
 
 async def async_request(
@@ -154,6 +157,7 @@ def parse_camera(data, host: str) -> SessionStatus:
         port if type(port) is int and 1 <= port <= 65535 else None,
         _camera_health(data.get("health")),
         _sub_stream_state(data.get("sub_stream")),
+        QUALITY_SD if data.get("quality") == QUALITY_SD else QUALITY_HD,
     )
 
 
@@ -173,12 +177,13 @@ async def async_get_cameras(hass: HomeAssistant) -> dict[str, dict]:
     return {camera["host"]: camera for camera in cameras}
 
 
-async def async_add_camera(hass: HomeAssistant, host: str) -> SessionStatus:
+async def async_add_camera(hass: HomeAssistant, host: str, quality: str) -> SessionStatus:
     """Start the camera's session; an existing session is returned unchanged."""
-    _, data = await async_request(
-        hass, "POST", "cameras", ok=(200, 202),
-        json={"host": host, "stream_name": stream_name_for_host(host)},
-    )
+    camera = {"host": host, "stream_name": stream_name_for_host(host)}
+    if quality != QUALITY_HD:
+        # Only then: a bridge older than the setting refuses the field.
+        camera["quality"] = quality
+    _, data = await async_request(hass, "POST", "cameras", ok=(200, 202), json=camera)
     return parse_camera(data, host)
 
 

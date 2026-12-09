@@ -46,6 +46,7 @@ class FakeBridge:
 
     def __init__(self) -> None:
         self.cameras: dict[str, dict] = {}
+        self.added: list[dict] = []  # bodies of the camera additions
         self.discovered: list[str | dict] = []
         self.requests: list[tuple[str, str]] = []
         self.status_override: int | None = None
@@ -132,9 +133,11 @@ class FakeBridge:
         if (forced := self._forced(request)) is not None:
             return forced
         data = await request.json()
-        # Like Manager.AddCamera: idempotent, 409 on another stream name.
+        self.added.append(dict(data))
+        # Like Manager.AddCamera: idempotent, 409 on another stream name or quality.
+        data.setdefault("quality", "hd")
         if (existing := self.cameras.get(data["host"])) is not None:
-            if existing["stream_name"] != data["stream_name"]:
+            if (existing["stream_name"], existing["quality"]) != (data["stream_name"], data["quality"]):
                 return web.json_response({"error": "conflict"}, status=409)
             return web.json_response(existing)
         camera = {**data, "rtsp_url": f"rtsp://127.0.0.1:8554/{data['stream_name']}",

@@ -32,7 +32,7 @@ func TestManagerRunsFiveIndependentCameras(t *testing.T) {
 	for i := 10; i < 15; i++ {
 		host := fmt.Sprintf("192.168.10.%d", i)
 		stream := fmt.Sprintf("camera_%d", i)
-		camera, added, err := manager.AddCamera(host, stream)
+		camera, added, err := manager.AddCamera(host, stream, "")
 		if err != nil || !added {
 			t.Fatalf("AddCamera(%q) = %v, %v", host, added, err)
 		}
@@ -57,13 +57,13 @@ func TestManagerRunsFiveIndependentCameras(t *testing.T) {
 			t.Fatalf("camera list is not sorted: %q >= %q", cameras[i-1].Host, cameras[i].Host)
 		}
 	}
-	if _, added, err := manager.AddCamera("192.168.10.10", "camera_10"); err != nil || added {
+	if _, added, err := manager.AddCamera("192.168.10.10", "camera_10", ""); err != nil || added {
 		t.Fatalf("idempotent AddCamera() = added %v, error %v", added, err)
 	}
-	if _, _, err := manager.AddCamera("192.168.10.10", "different"); !errors.Is(err, ErrCameraConflict) {
+	if _, _, err := manager.AddCamera("192.168.10.10", "different", ""); !errors.Is(err, ErrCameraConflict) {
 		t.Fatalf("same host with another stream error = %v", err)
 	}
-	if _, _, err := manager.AddCamera("192.168.10.20", "camera_10"); !errors.Is(err, ErrCameraConflict) {
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera_10", ""); !errors.Is(err, ErrCameraConflict) {
 		t.Fatalf("duplicate stream error = %v", err)
 	}
 }
@@ -73,12 +73,12 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 		<-ctx.Done()
 		return nil
 	})
-	manager.runObserved = func(ctx context.Context, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
+	manager.runObserved = func(ctx context.Context, _, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
 		<-ctx.Done()
 		return nil
 	}
 	for _, host := range []string{"192.168.10.20", "192.168.10.21"} {
-		if _, _, err := manager.AddCamera(host, "camera_"+host[len(host)-2:]); err != nil {
+		if _, _, err := manager.AddCamera(host, "camera_"+host[len(host)-2:], ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -140,10 +140,10 @@ func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
 		close(stopped)
 		return nil
 	}
-	if _, _, err := manager.AddCamera("192.168.10.20", "camera_sd"); !errors.Is(err, ErrInvalidCamera) {
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera_sd", ""); !errors.Is(err, ErrInvalidCamera) {
 		t.Fatalf("reserved sub-stream name error = %v", err)
 	}
-	camera, _, err := manager.AddCamera("192.168.10.20", "camera")
+	camera, _, err := manager.AddCamera("192.168.10.20", "camera", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +165,40 @@ func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
 	}
 }
 
+func TestSDCameraServesItsSubStreamFromItsOnlySession(t *testing.T) {
+	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return nil
+	})
+	qualities := make(chan string, 1)
+	manager.runObserved = func(ctx context.Context, _, _, _, quality string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
+		qualities <- quality
+		<-ctx.Done()
+		return nil
+	}
+	manager.runSubStream = func(context.Context, string, string, string, func(netvue.SessionEvent)) error {
+		t.Error("an SD camera opened a second session")
+		return nil
+	}
+	handler := manager.Handler()
+	request(t, handler, http.MethodPost, "/api/v1/cameras",
+		`{"host":"192.168.10.20","stream_name":"camera","quality":"4k"}`, http.StatusBadRequest)
+	body := request(t, handler, http.MethodPost, "/api/v1/cameras",
+		`{"host":"192.168.10.20","stream_name":"camera","quality":"sd"}`, http.StatusAccepted).Body.String()
+	if !strings.Contains(body, `"quality":"sd"`) || strings.Contains(body, "sub_stream") {
+		t.Fatalf("SD camera = %s", body)
+	}
+	if quality := <-qualities; quality != "sd" {
+		t.Fatalf("main session quality = %q", quality)
+	}
+	// Another quality is another camera: Home Assistant deletes it first.
+	request(t, handler, http.MethodPost, "/api/v1/cameras",
+		`{"host":"192.168.10.20","stream_name":"camera"}`, http.StatusConflict)
+	if _, added, err := manager.AddCamera("192.168.10.20", "camera", "sd"); err != nil || added {
+		t.Fatalf("same SD camera again: added %v, error %v", added, err)
+	}
+}
+
 func TestSubStreamFailureIsReported(t *testing.T) {
 	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
 		<-ctx.Done()
@@ -179,7 +213,7 @@ func TestSubStreamFailureIsReported(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	}
-	camera, _, err := manager.AddCamera("192.168.10.20", "camera")
+	camera, _, err := manager.AddCamera("192.168.10.20", "camera", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +242,7 @@ func TestFailedSessionIsRetriedSlowly(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForSignal(t, retried, "retried session")
@@ -224,7 +258,7 @@ func TestStoppingAFailedSessionCancelsItsRetry(t *testing.T) {
 	manager := newTestManager(t, func(context.Context, string, string, string) error {
 		return netvue.ErrAuthenticationRejected
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, manager, "192.168.10.20", stateFailed)
@@ -245,10 +279,11 @@ func TestCamerasAreRestoredAfterARestart(t *testing.T) {
 	}
 	first := newTestManager(t, block)
 	first.camerasFile = file
-	for host, stream := range map[string]string{"192.168.10.20": "garage", "192.168.10.21": "jardin"} {
-		if _, _, err := first.AddCamera(host, stream); err != nil {
-			t.Fatal(err)
-		}
+	if _, _, err := first.AddCamera("192.168.10.20", "garage", "sd"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := first.AddCamera("192.168.10.21", "jardin", ""); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := first.DeleteCamera(context.Background(), "192.168.10.21"); err != nil {
 		t.Fatal(err)
@@ -259,7 +294,7 @@ func TestCamerasAreRestoredAfterARestart(t *testing.T) {
 	restarted.restoreCameras()
 	cameras := restarted.Cameras()
 	if len(cameras) != 1 || cameras[0].Host != "192.168.10.20" || cameras[0].StreamName != "garage" ||
-		cameras[0].State != stateSupervising {
+		cameras[0].Quality != "sd" || cameras[0].State != stateSupervising {
 		t.Fatalf("restored cameras = %+v", cameras)
 	}
 
@@ -280,11 +315,11 @@ func TestManagerCanonicalizesCameraAddressAcrossOperations(t *testing.T) {
 		return nil
 	})
 
-	camera, added, err := manager.AddCamera("::ffff:192.168.10.20", "one_camera")
+	camera, added, err := manager.AddCamera("::ffff:192.168.10.20", "one_camera", "")
 	if err != nil || !added || camera.Host != "192.168.10.20" {
 		t.Fatalf("AddCamera() = %+v, added %v, error %v", camera, added, err)
 	}
-	if _, added, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil || added {
+	if _, added, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil || added {
 		t.Fatalf("duplicate AddCamera() = added %v, error %v", added, err)
 	}
 	if _, found := manager.Camera("::ffff:192.168.10.20"); !found {
@@ -312,7 +347,7 @@ func TestManagerConcurrentAddStartsOneSession(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			_, wasAdded, err := manager.AddCamera("192.168.10.20", "one_camera")
+			_, wasAdded, err := manager.AddCamera("192.168.10.20", "one_camera", "")
 			if err != nil {
 				t.Errorf("AddCamera() error = %v", err)
 				return
@@ -346,7 +381,7 @@ func TestManagerStopDeleteAndRestart(t *testing.T) {
 		return nil
 	})
 
-	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForStart(t, started, 1)
@@ -402,7 +437,7 @@ func TestStopAndDeleteRespectContextWhileWaitingForCameraOperation(t *testing.T)
 					t.Errorf("Close() error = %v", err)
 				}
 			})
-			if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+			if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 				t.Fatal(err)
 			}
 			waitForSignal(t, started, "camera session")
@@ -465,7 +500,7 @@ func TestManagerStoppingOneCameraLeavesOtherRunning(t *testing.T) {
 
 	for i := 20; i < 22; i++ {
 		host := fmt.Sprintf("192.168.10.%d", i)
-		if _, _, err := manager.AddCamera(host, fmt.Sprintf("camera_%d", i)); err != nil {
+		if _, _, err := manager.AddCamera(host, fmt.Sprintf("camera_%d", i), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -504,7 +539,7 @@ func TestDeleteSerializesWithConcurrentRestart(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -572,10 +607,10 @@ func TestManagerFatalSessionCanBeRestartedExplicitly(t *testing.T) {
 		return nil
 	})
 
-	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := manager.AddCamera("192.168.10.21", "second_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.21", "second_camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForSignal(t, secondStarted, "second camera session")
@@ -588,7 +623,7 @@ func TestManagerFatalSessionCanBeRestartedExplicitly(t *testing.T) {
 	if strings.Contains(get.Body.String(), "sensitive detail") {
 		t.Fatalf("camera response contains sensitive detail: %s", get.Body.String())
 	}
-	if _, added, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil || added {
+	if _, added, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil || added {
 		t.Fatalf("duplicate add restarted failed camera: added %v, error %v", added, err)
 	}
 	start := request(t, manager.Handler(), http.MethodPost, "/api/v1/cameras/192.168.10.20/start", "", http.StatusAccepted)
@@ -640,7 +675,7 @@ func TestFailedSessionDoesNotLogSensitiveError(t *testing.T) {
 	manager := newTestManager(t, func(context.Context, string, string, string) error {
 		return errors.New("sensitive detail")
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, manager, "192.168.10.20", stateFailed)
@@ -661,7 +696,7 @@ func TestFailedSessionExposesSafeProtocolReason(t *testing.T) {
 		_, err := netvue.ParseUnits([]byte("secret-payload"))
 		return err
 	})
-	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera"); err != nil {
+	if _, _, err := manager.AddCamera("192.168.10.20", "one_camera", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, manager, "192.168.10.20", stateFailed)
@@ -686,8 +721,7 @@ func TestManagerCloseStopsSessionsAndRejectsAdds(t *testing.T) {
 	for i := 20; i < 22; i++ {
 		if _, _, err := manager.AddCamera(
 			fmt.Sprintf("192.168.10.%d", i),
-			fmt.Sprintf("camera_%d", i),
-		); err != nil {
+			fmt.Sprintf("camera_%d", i), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -707,7 +741,7 @@ func TestManagerCloseStopsSessionsAndRejectsAdds(t *testing.T) {
 	if got := active.Load(); got != 0 {
 		t.Fatalf("active sessions after close = %d", got)
 	}
-	if _, _, err := manager.AddCamera("192.168.10.30", "late_camera"); !errors.Is(err, ErrManagerClosed) {
+	if _, _, err := manager.AddCamera("192.168.10.30", "late_camera", ""); !errors.Is(err, ErrManagerClosed) {
 		t.Fatalf("AddCamera() after close error = %v", err)
 	}
 }

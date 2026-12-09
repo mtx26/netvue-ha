@@ -21,6 +21,8 @@ const (
 	defaultRTSPAddress = "127.0.0.1:8554"
 	// The SD sub-stream of a camera is published on <stream name>_sd.
 	subStreamSuffix = "_sd"
+	qualityHD       = "hd"
+	qualitySD       = "sd"
 	// NETVUE_SUB_STREAM=0 keeps one session per camera.
 	subStreamEnv = "NETVUE_SUB_STREAM"
 	// NETVUE_CAMERAS_FILE keeps the cameras across bridge restarts.
@@ -47,15 +49,19 @@ var (
 )
 
 type Camera struct {
-	Host           string                    `json:"host"`
-	StreamName     string                    `json:"stream_name"`
-	RTSPURL        string                    `json:"rtsp_url"`
+	Host       string `json:"host"`
+	StreamName string `json:"stream_name"`
+	RTSPURL    string `json:"rtsp_url"`
+	// Quality is qualityHD, or qualitySD for a weak link: one SD session then
+	// serves the main stream and the sub-stream, in 360p.
+	Quality        string                    `json:"quality"`
 	State          string                    `json:"state"`
 	Error          string                    `json:"error,omitempty"`
 	ConnectionPort int                       `json:"connection_port,omitempty"`
 	Metadata       *netvue.DiscoveryMetadata `json:"metadata,omitempty"`
 	Health         *CameraHealth             `json:"health,omitempty"`
-	// SubStream is the SD stream Frigate detects on; absent when disabled.
+	// SubStream is the SD stream Frigate detects on; absent when disabled or
+	// when the main stream is SD.
 	SubStream *SubStreamStatus `json:"sub_stream,omitempty"`
 }
 
@@ -234,7 +240,7 @@ type Manager struct {
 	cancel        context.CancelFunc
 	source        string
 	runSession    sessionRunner
-	runObserved   func(context.Context, string, string, string, *netvue.LiveTalkback, func(netvue.SessionEvent)) error
+	runObserved   func(context.Context, string, string, string, string, *netvue.LiveTalkback, func(netvue.SessionEvent)) error
 	runSubStream  func(context.Context, string, string, string, func(netvue.SessionEvent)) error
 	ffmpegPath    func() (string, error)
 	turn          *cloudflareTURN
@@ -258,7 +264,7 @@ func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager,
 		}
 		manager.runObserved = func(
 			ctx context.Context,
-			source, target, rtspURL string,
+			source, target, rtspURL, quality string,
 			live *netvue.LiveTalkback,
 			observe func(netvue.SessionEvent),
 		) error {
@@ -266,8 +272,12 @@ func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager,
 			defer talk.close()
 			main := output(rtspURL)
 			main.Backchannel = talk.deliver
+			level := netvue.QualityHD
+			if quality == qualitySD {
+				level, main.Alias = netvue.QualitySD, main.Path+subStreamSuffix
+			}
 			return netvue.RunContinuousObserved(
-				ctx, source, target, main, live, manager.updateDiscoveryMetadata, observe, netvue.QualityHD,
+				ctx, source, target, main, live, manager.updateDiscoveryMetadata, observe, level,
 			)
 		}
 		// A second camera session: its encoder is independent (phase 71).
@@ -339,18 +349,24 @@ func newManager(
 }
 
 // AddCamera registers a camera. added is false for an existing identical camera.
-func (manager *Manager) AddCamera(host, streamName string) (Camera, bool, error) {
-	camera, added, err := manager.addCamera(host, streamName)
+func (manager *Manager) AddCamera(host, streamName, quality string) (Camera, bool, error) {
+	camera, added, err := manager.addCamera(host, streamName, quality)
 	if added {
 		manager.saveCameras()
 	}
 	return camera, added, err
 }
 
-func (manager *Manager) addCamera(host, streamName string) (Camera, bool, error) {
+func (manager *Manager) addCamera(host, streamName, quality string) (Camera, bool, error) {
 	host, err := normalizeCameraHost(host)
 	if err != nil {
 		return Camera{}, false, err
+	}
+	if quality == "" {
+		quality = qualityHD
+	}
+	if quality != qualityHD && quality != qualitySD {
+		return Camera{}, false, fmt.Errorf("%w: quality must be %s or %s", ErrInvalidCamera, qualityHD, qualitySD)
 	}
 	if host == manager.source {
 		return Camera{}, false, fmt.Errorf("%w: camera and source addresses must differ", ErrInvalidCamera)
@@ -366,7 +382,7 @@ func (manager *Manager) addCamera(host, streamName string) (Camera, bool, error)
 		return Camera{}, false, ErrManagerClosed
 	}
 	if existing := manager.cameras[host]; existing != nil {
-		if existing.StreamName != streamName {
+		if existing.StreamName != streamName || existing.Quality != quality {
 			return Camera{}, false, ErrCameraConflict
 		}
 		return existing.snapshot(time.Now()), false, nil
@@ -378,7 +394,7 @@ func (manager *Manager) addCamera(host, streamName string) (Camera, bool, error)
 	}
 
 	session := &cameraSession{Camera: Camera{
-		Host: host, StreamName: streamName, RTSPURL: rtspURL, State: stateSupervising,
+		Host: host, StreamName: streamName, RTSPURL: rtspURL, Quality: quality, State: stateSupervising,
 	}, talkback: netvue.NewLiveTalkback()}
 	discovery, discovered := manager.discovered[host]
 	if discovered {
@@ -454,6 +470,7 @@ func (manager *Manager) DeleteCamera(ctx context.Context, host string) (bool, er
 type savedCamera struct {
 	Host       string `json:"host"`
 	StreamName string `json:"stream_name"`
+	Quality    string `json:"quality,omitempty"`
 }
 
 // saveCameras lets a restarted bridge serve Frigate before Home Assistant is
@@ -467,7 +484,7 @@ func (manager *Manager) saveCameras() {
 	manager.mu.RLock()
 	saved := make([]savedCamera, 0, len(manager.cameras))
 	for _, session := range manager.cameras {
-		saved = append(saved, savedCamera{Host: session.Host, StreamName: session.StreamName})
+		saved = append(saved, savedCamera{Host: session.Host, StreamName: session.StreamName, Quality: session.Quality})
 	}
 	manager.mu.RUnlock()
 	sort.Slice(saved, func(i, j int) bool { return saved[i].Host < saved[j].Host })
@@ -501,7 +518,7 @@ func (manager *Manager) restoreCameras() {
 		return
 	}
 	for _, camera := range saved {
-		if _, _, err := manager.addCamera(camera.Host, camera.StreamName); err != nil {
+		if _, _, err := manager.addCamera(camera.Host, camera.StreamName, camera.Quality); err != nil {
 			slog.Warn("Unable to restore a saved camera", "camera", camera.Host, "error", err)
 		}
 	}
@@ -638,7 +655,7 @@ func (manager *Manager) startLocked(session *cameraSession) {
 	if manager.runObserved != nil {
 		session.health = &cameraHealth{state: "reconnecting"}
 	}
-	if manager.runSubStream != nil {
+	if manager.runSubStream != nil && session.Quality == qualityHD {
 		session.subStream = &subStreamHealth{}
 	}
 	manager.wg.Add(1)
@@ -784,7 +801,7 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 		defer close(subDone)
 		// The main stream does not depend on it; its consumers fall back to the main stream.
 		observe := func(event netvue.SessionEvent) { manager.observeSubStream(session, done, event) }
-		for manager.runSubStream != nil {
+		for manager.runSubStream != nil && session.Quality == qualityHD {
 			err := manager.runSubStream(ctx, manager.source, session.Host, session.RTSPURL+subStreamSuffix, observe)
 			if ctx.Err() != nil {
 				return
@@ -801,7 +818,7 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 		}
 	}()
 	if manager.runObserved != nil {
-		err = manager.runObserved(ctx, manager.source, session.Host, session.RTSPURL, session.talkback,
+		err = manager.runObserved(ctx, manager.source, session.Host, session.RTSPURL, session.Quality, session.talkback,
 			func(event netvue.SessionEvent) { manager.observeSession(session, done, event) })
 	} else {
 		err = manager.runSession(ctx, manager.source, session.Host, session.RTSPURL)

@@ -429,9 +429,7 @@ func (publisher *videoPublisher) start() error {
 	if _, err := rand.Read(initialTimestamp[:]); err != nil {
 		return fmt.Errorf("%w: generate RTP timestamp base: %w", ErrVideoFatal, err)
 	}
-	stream, err := publisher.output.Server.publish(
-		publisher.output.Path, &description.Session{Medias: medias}, publisher.output.Backchannel,
-	)
+	stream, err := publisher.output.Server.publish(publisher.output, &description.Session{Medias: medias})
 	if err != nil {
 		return err
 	}
@@ -450,7 +448,7 @@ func (publisher *videoPublisher) start() error {
 
 func (publisher *videoPublisher) stop() {
 	if publisher.stream != nil {
-		publisher.output.Server.unpublish(publisher.output.Path, publisher.stream)
+		publisher.output.Server.unpublish(publisher.output, publisher.stream)
 	}
 	publisher.stream = nil
 	publisher.media = nil

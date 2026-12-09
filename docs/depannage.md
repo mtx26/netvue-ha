@@ -92,6 +92,21 @@ Lire le journal du pont. Si la session passe en échec (**Flux vidéo
 interrompu ou pas prêt**), le pont la relance chaque minute ; corriger puis
 **Redémarrer la session** pour ne pas attendre.
 
+### Caméra qui décroche du Wi-Fi
+
+La caméra disparaît du réseau par moments, l'image saccade (moins de 3
+images/s) ou le délai dépasse la seconde, alors que les autres caméras vont
+bien. Test : arrêter sa session (`POST /api/v1/cameras/<ip>/stop`) quelques
+minutes en mesurant un `ping` vers la caméra, puis la relancer (`…/start`).
+
+- Joignable sans perte une fois arrêtée : sa liaison Wi-Fi ne suffit pas pour
+  la HD et le sous-flux (environ 2,3 Mbit/s). Passer la caméra en **SD
+  seulement** (⋮ → **Reconfigurer**), ou améliorer le Wi-Fi.
+- Elle décroche même arrêtée : signal ou alimentation (adaptateur, câble).
+
+Un répéteur Wi-Fi sans fil divise le débit : en relier un à la box par câble
+ou CPL près de la caméra est la solution la plus durable.
+
 ### Détection Frigate indisponible
 
 Le sous-flux `_sd` ne reçoit plus d'images : Frigate ne détecte plus rien et

@@ -125,6 +125,27 @@ func TestRTSPServerDescribeOfUnpublishedPathIsNotFound(t *testing.T) {
 	requireRTSPStatus(t, err, base.StatusNotFound)
 }
 
+func TestRTSPServerServesAnAliasUntilUnpublished(t *testing.T) {
+	server, address := startTestRTSPServer(t)
+	publisher := publishTestStream(t, RTSPOutput{Server: server, Path: "/camera", Alias: "/camera_sd"})
+	for _, path := range []string{"/camera", "/camera_sd"} {
+		if _, err := readTestRTSP(t, address+path, false); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	// The alias is taken: another stream cannot be published there.
+	second := newVideoPublisher(RTSPOutput{Server: server, Path: "/camera_sd"})
+	defer second.Close()
+	if err := second.Push(testIDR, 0); !errors.Is(err, ErrVideoFatal) {
+		t.Fatalf("publish on a taken alias: %v", err)
+	}
+	publisher.Close()
+	for _, path := range []string{"/camera", "/camera_sd"} {
+		_, err := readTestRTSP(t, address+path, false)
+		requireRTSPStatus(t, err, base.StatusNotFound)
+	}
+}
+
 func TestRTSPServerRejectsPublishers(t *testing.T) {
 	_, address := startTestRTSPServer(t)
 	u, err := base.ParseURL(address + "/camera")

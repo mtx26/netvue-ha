@@ -37,11 +37,11 @@ func TestManagerEnduranceIndependentCamerasAndFailure(t *testing.T) {
 
 	for i := 20; i < 20+healthyCameras; i++ {
 		host := fmt.Sprintf("192.168.10.%d", i)
-		if _, added, err := manager.AddCamera(host, fmt.Sprintf("endurance_%d", i)); err != nil || !added {
+		if _, added, err := manager.AddCamera(host, fmt.Sprintf("endurance_%d", i), ""); err != nil || !added {
 			t.Fatalf("AddCamera(%q) = added %v, error %v", host, added, err)
 		}
 	}
-	if _, added, err := manager.AddCamera("192.168.10.40", "failing_camera"); err != nil || !added {
+	if _, added, err := manager.AddCamera("192.168.10.40", "failing_camera", ""); err != nil || !added {
 		t.Fatalf("AddCamera(failing camera) = added %v, error %v", added, err)
 	}
 
@@ -119,7 +119,7 @@ func TestManagerEnduranceBoundedLifecycleChurn(t *testing.T) {
 	}
 
 	for i := 0; i < cycles; i++ {
-		if _, added, err := manager.AddCamera(host, stream); err != nil || !added {
+		if _, added, err := manager.AddCamera(host, stream, ""); err != nil || !added {
 			t.Fatalf("cycle %d AddCamera() = added %v, error %v", i, added, err)
 		}
 		waitStart()
@@ -149,7 +149,7 @@ func TestManagerEnduranceBoundedLifecycleChurn(t *testing.T) {
 
 	for i := 0; i < sustainedSessions; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 70+i)
-		if _, added, err := manager.AddCamera(host, fmt.Sprintf("sustained_%d", i)); err != nil || !added {
+		if _, added, err := manager.AddCamera(host, fmt.Sprintf("sustained_%d", i), ""); err != nil || !added {
 			t.Fatalf("AddCamera(%q) = added %v, error %v", host, added, err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestManagerEnduranceFiniteConcurrentWorkloadAndCancellation(t *testing.T) {
 
 	for i := 0; i < cameraCount; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 60+i)
-		if _, added, err := manager.AddCamera(host, fmt.Sprintf("workload_%d", i)); err != nil || !added {
+		if _, added, err := manager.AddCamera(host, fmt.Sprintf("workload_%d", i), ""); err != nil || !added {
 			t.Fatalf("AddCamera(%q) = added %v, error %v", host, added, err)
 		}
 		acceptedStarts.Add(1)
@@ -291,7 +291,7 @@ func BenchmarkManagerEnduranceLifecycle(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, added, err := manager.AddCamera("192.168.10.20", "bench_camera"); err != nil || !added {
+		if _, added, err := manager.AddCamera("192.168.10.20", "bench_camera", ""); err != nil || !added {
 			b.Fatalf("AddCamera() = added %v, error %v", added, err)
 		}
 		if _, err := manager.StopCamera(context.Background(), "192.168.10.20"); err != nil {
@@ -319,13 +319,13 @@ func BenchmarkManagerHealthSnapshot(b *testing.B) {
 			b.Error(err)
 		}
 	})
-	manager.runObserved = func(ctx context.Context, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
+	manager.runObserved = func(ctx context.Context, _, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
 		<-ctx.Done()
 		return nil
 	}
 	for i := 0; i < 16; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 20+i)
-		if _, _, err := manager.AddCamera(host, fmt.Sprintf("bench_%d", i)); err != nil {
+		if _, _, err := manager.AddCamera(host, fmt.Sprintf("bench_%d", i), ""); err != nil {
 			b.Fatal(err)
 		}
 		session := manager.cameras[host]
@@ -357,7 +357,7 @@ func BenchmarkManagerEnduranceCameraSnapshot(b *testing.B) {
 	})
 	for i := 0; i < 16; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 20+i)
-		if _, added, err := manager.AddCamera(host, fmt.Sprintf("bench_%d", i)); err != nil || !added {
+		if _, added, err := manager.AddCamera(host, fmt.Sprintf("bench_%d", i), ""); err != nil || !added {
 			b.Fatalf("AddCamera(%q) = added %v, error %v", host, added, err)
 		}
 	}

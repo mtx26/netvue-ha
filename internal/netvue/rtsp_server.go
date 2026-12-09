@@ -38,6 +38,8 @@ type RTSPOutput struct {
 	Path string
 	// Backchannel, when set, adds an Opus backchannel to the stream.
 	Backchannel BackchannelFunc
+	// Alias, when set, is a second path serving the same stream.
+	Alias string
 }
 
 // ListenRTSP starts an RTSP server on a TCP address.
@@ -70,29 +72,44 @@ func (server *RTSPServer) Close() {
 	server.server.Close()
 }
 
-func (server *RTSPServer) publish(path string, desc *description.Session, backchannel BackchannelFunc) (*gortsplib.ServerStream, error) {
+func (server *RTSPServer) publish(output RTSPOutput, desc *description.Session) (*gortsplib.ServerStream, error) {
 	stream := &gortsplib.ServerStream{Server: server.server, Desc: desc}
 	if err := stream.Initialize(); err != nil {
 		return nil, fmt.Errorf("%w: create RTSP stream: %w", ErrVideoFatal, err)
 	}
+	paths := output.paths()
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.paths[path] != nil {
-		stream.Close()
-		return nil, fmt.Errorf("%w: RTSP path %s is already published", ErrVideoFatal, path)
+	for _, path := range paths {
+		if server.paths[path] != nil {
+			stream.Close()
+			return nil, fmt.Errorf("%w: RTSP path %s is already published", ErrVideoFatal, path)
+		}
 	}
-	server.paths[path] = &rtspPath{stream: stream, backchannel: backchannel}
+	published := &rtspPath{stream: stream, backchannel: output.Backchannel}
+	for _, path := range paths {
+		server.paths[path] = published
+	}
 	return stream, nil
 }
 
 // unpublish closes the stream; its readers are disconnected and reconnect.
-func (server *RTSPServer) unpublish(path string, stream *gortsplib.ServerStream) {
+func (server *RTSPServer) unpublish(output RTSPOutput, stream *gortsplib.ServerStream) {
 	server.mu.Lock()
-	if published := server.paths[path]; published != nil && published.stream == stream {
-		delete(server.paths, path)
+	for _, path := range output.paths() {
+		if published := server.paths[path]; published != nil && published.stream == stream {
+			delete(server.paths, path)
+		}
 	}
 	server.mu.Unlock()
 	stream.Close()
+}
+
+func (output RTSPOutput) paths() []string {
+	if output.Alias == "" {
+		return []string{output.Path}
+	}
+	return []string{output.Path, output.Alias}
 }
 
 func (server *RTSPServer) path(path string) *rtspPath {

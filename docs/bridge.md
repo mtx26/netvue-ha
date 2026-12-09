@@ -63,7 +63,7 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 |---|---|
 | `GET /api/v1/status` | `{"cameras": [...]}` : état de toutes les caméras |
 | `GET /api/v1/cameras/{host}` | État d'une caméra (404 si absente) |
-| `POST /api/v1/cameras` | Ajoute `{host, stream_name}` et démarre ; idempotent (202 si ajoutée, 200 si déjà présente) |
+| `POST /api/v1/cameras` | Ajoute `{host, stream_name, quality}` et démarre ; `quality` vaut `hd` (par défaut) ou `sd` ; idempotent (202 si ajoutée, 200 si déjà présente, 409 si présente avec un autre nom ou une autre qualité) |
 | `POST /api/v1/cameras/{host}/start` | Relance une session arrêtée ou en échec |
 | `POST /api/v1/cameras/{host}/stop` | Arrête la session sans la retirer |
 | `DELETE /api/v1/cameras/{host}` | Arrête et retire la caméra (404 si absente) |
@@ -79,6 +79,7 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
   "host": "192.168.10.20",
   "stream_name": "netvue_192_168_10_20",
   "rtsp_url": "rtsp://127.0.0.1:8554/netvue_192_168_10_20",
+  "quality": "hd",
   "state": "supervising",
   "error": "…seulement en échec…",
   "connection_port": 5555,
@@ -97,7 +98,8 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 `state` vaut `supervising`, `stopping`, `stopped` ou `failed` ;
 `health.state` vaut `connected`, `degraded`, `reconnecting`, `unavailable` ou
 `recovered` ; `sub_stream.state` vaut `connecting`, `connected` ou
-`unavailable`. Les champs `metadata`, `health`, `sub_stream`,
+`unavailable`. `sub_stream` est absent si le sous-flux est désactivé ou si
+la caméra est en `sd`. Les champs `metadata`, `health`, `sub_stream`,
 `connection_port`, `error` et `last_error` sont facultatifs. Erreurs : 400 requête invalide, 404 inconnue,
 409 conflit, 503 gestionnaire arrêté, avec `{"error": "…"}`.
 
@@ -112,9 +114,11 @@ tentatives.
 
 `127.0.0.1:8554`, TCP, comme une caméra IP :
 
-- `/<stream_name>` : H.264 1080p, son, et backchannel ONVIF Opus offert aux
-  lecteurs qui le demandent (seulement si la caméra a du son) ;
-- `/<stream_name>_sd` : H.264 360p, vidéo seule ;
+- `/<stream_name>` : H.264 1080p (360p en qualité `sd`), son, et backchannel
+  ONVIF Opus offert aux lecteurs qui le demandent (seulement si la caméra a
+  du son) ;
+- `/<stream_name>_sd` : H.264 360p, vidéo seule ; en qualité `sd`, le même
+  flux que `/<stream_name>` (une seule session caméra) ;
 - 404 pour un chemin inconnu ; aucune publication acceptée.
 
 Au démarrage, le pont attend jusqu'à 30 s que le port 8554 se libère.

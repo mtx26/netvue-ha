@@ -323,7 +323,7 @@ func TestBackchannelTalkbackReachesCameraWithoutCuttingVideo(t *testing.T) {
 	var encoder atomic.Pointer[string]
 	encoder.Store(&ffmpeg)
 	manager.ffmpegPath = func() (string, error) { return *encoder.Load(), nil }
-	if _, _, err := manager.AddCamera(camera.Host(), "talk"); err != nil {
+	if _, _, err := manager.AddCamera(camera.Host(), "talk", ""); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
