@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -154,8 +155,9 @@ func TestOpusAACRealTimeFirstFrame(t *testing.T) {
 }
 
 func TestOpusAACEncoderEarlyExit(t *testing.T) {
-	executable, err := os.Executable()
-	if err != nil {
+	executable := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\necho 'Unknown encoder aac' >&2\nexit 1\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -169,8 +171,24 @@ func TestOpusAACEncoderEarlyExit(t *testing.T) {
 		if err == nil || ctx.Err() != nil {
 			t.Fatalf("early encoder exit not propagated promptly: %v", err)
 		}
+		if !strings.Contains(err.Error(), "Unknown encoder aac") {
+			t.Fatalf("encoder error lacks FFmpeg diagnostics: %v", err)
+		}
 	case <-ctx.Done():
 		t.Fatal("early encoder exit was not propagated before deadline")
+	}
+}
+
+func TestStderrTailKeepsOnlyLastBytes(t *testing.T) {
+	var tail stderrTail
+	input := bytes.Repeat([]byte("0123456789"), 300)
+	for _, chunk := range [][]byte{input[:100], input[100:2500], input[2500:]} {
+		if n, err := tail.Write(chunk); n != len(chunk) || err != nil {
+			t.Fatalf("write: n=%d err=%v", n, err)
+		}
+	}
+	if !bytes.Equal(tail, input[len(input)-stderrTailSize:]) {
+		t.Fatalf("tail has %d bytes, want last %d", len(tail), stderrTailSize)
 	}
 }
 

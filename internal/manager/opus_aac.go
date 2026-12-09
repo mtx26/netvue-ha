@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"strconv"
+	"strings"
 
 	"github.com/pion/opus"
 	"github.com/pion/rtp"
@@ -42,6 +43,8 @@ func transcodeOpusToAAC(ctx context.Context, ffmpeg string, source rtpAudioReade
 		"-f", "s16le", "-ar", strconv.Itoa(rate), "-ac", strconv.Itoa(channels),
 		"-i", "pipe:0", "-vn", "-c:a", "aac", "-profile:a", "aac_low",
 		"-b:a", "24k", "-flush_packets", "1", "-f", "adts", "pipe:1")
+	var stderr stderrTail
+	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -102,16 +105,42 @@ func transcodeOpusToAAC(ctx context.Context, ffmpeg string, source rtpAudioReade
 	}
 	outputErr := <-result
 	waitErr := cmd.Wait()
+	// Wait has finished copying stderr, so reading it here is race-free.
 	if outputErr != nil {
-		return outputErr
+		return stderr.annotate(outputErr)
 	}
 	if decodeErr != nil {
 		return decodeErr
 	}
 	if waitErr != nil {
-		return fmt.Errorf("AAC encoder failed: %w", waitErr)
+		return stderr.annotate(fmt.Errorf("AAC encoder failed: %w", waitErr))
 	}
 	return nil
+}
+
+const stderrTailSize = 2048
+
+// stderrTail keeps only the end of FFmpeg diagnostics so a chatty encoder
+// cannot grow memory without bound.
+type stderrTail []byte
+
+func (tail *stderrTail) Write(p []byte) (int, error) {
+	n := len(p)
+	if n > stderrTailSize {
+		p = p[n-stderrTailSize:]
+	}
+	*tail = append(*tail, p...)
+	if extra := len(*tail) - stderrTailSize; extra > 0 {
+		*tail = append((*tail)[:0], (*tail)[extra:]...)
+	}
+	return n, nil
+}
+
+func (tail stderrTail) annotate(err error) error {
+	if msg := strings.TrimSpace(string(tail)); msg != "" {
+		return fmt.Errorf("%w: ffmpeg: %s", err, msg)
+	}
+	return err
 }
 
 func readOpusPCM(ctx context.Context, source rtpAudioReader, decoder *opus.Decoder, out io.Writer, rate, channels int) error {
