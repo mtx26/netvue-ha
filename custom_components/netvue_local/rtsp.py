@@ -49,12 +49,10 @@ def validate_stream_url(value: str) -> str:
 
 async def async_probe_stream(url: str) -> bool:
     validate_stream_url(url)
-    port = urlsplit(url).port
-    assert port is not None
     writer = None
     try:
         async with asyncio.timeout(4):
-            reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16384)
+            reader, writer = await asyncio.open_connection("127.0.0.1", 8554, limit=16384)
             writer.write(f"DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\n"
                          "Accept: application/sdp\r\n\r\n".encode("ascii"))
             await writer.drain()

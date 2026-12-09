@@ -6,7 +6,7 @@ late request is corrected at the next one.
 """
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 from typing import Any, NamedTuple
 from urllib.parse import quote
@@ -34,11 +34,11 @@ class BridgeError(Exception):
 class CameraMetadata:
     """Optional descriptive data, never used as camera identity or logged."""
 
-    serial_number: str | None = None
-    firmware_version: str | None = None
-    capabilities: dict[str, bool] = field(default_factory=dict)
-    wifi_ssid: str | None = None
-    wifi_signal_level: int | None = None
+    serial_number: str | None
+    firmware_version: str | None
+    capabilities: dict[str, bool]
+    wifi_ssid: str | None
+    wifi_signal_level: int | None
 
 
 class CameraHealth(NamedTuple):
