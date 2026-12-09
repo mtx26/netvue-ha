@@ -130,7 +130,7 @@ absente. Recharger Netvue Local après avoir installé l'intégration Frigate.
 
 Vérifier qu'il trouve sa configuration (`frigate-init` doit l'avoir écrite)
 et qu'aucun autre service n'occupe 5005, 1984, 8564, 8971 ou 8555. Augmenter
-la limite mémoire (3 Go) si plusieurs caméras la saturent.
+la limite mémoire (4 Go) si plusieurs caméras la saturent.
 
 ## Voir aussi
 

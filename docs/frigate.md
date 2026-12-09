@@ -246,6 +246,25 @@ Avec Google Gemini :
            Dans le doute, n'utilise aucun de ces débuts.
    ```
 
+Chaque description entre aussi dans le **journal** de Home Assistant, sur
+l'entité caméra, même sans téléphone choisi : **Journal**, ou l'historique de
+la caméra.
+
+Pour retrouver un passage par sa description (« colis »), activer la
+recherche par texte de Frigate, calculée sur le serveur : ajouter
+
+```yaml
+semantic_search:
+  enabled: true
+  model_size: small
+  # true une seule fois pour indexer les passages déjà enregistrés.
+  reindex: true
+```
+
+puis, après le redémarrage, remettre `reindex: false`. La recherche se fait
+dans **Explorer**. Le modèle (jina-clip-v1, téléchargé au premier démarrage)
+occupe environ 1,5 Go de mémoire.
+
 Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
 `gemini-3.5-flash` ; la réponse arrive en quelques secondes. Les descriptions apparaissent aussi dans Frigate
 (**Explorer**). Seules les alertes déjà notifiées sont mises à jour : une
@@ -255,8 +274,9 @@ description ne contourne ni la plage horaire ni le délai entre deux alertes.
 
 Mesure locale (une caméra, scène calme, essai de 150 s) : 5 images/s
 analysées, environ 10 ms par inférence, 5 à 9 % d'un cœur et 1,1 Go de
-mémoire. La limite du service est de 3 Go, caches en mémoire compris : la
-relever si plusieurs caméras la saturent. Les enregistrements occupent le
+mémoire. La limite du service est de 4 Go, caches en mémoire compris ; la
+recherche par texte ajoute environ 1,5 Go. La relever si plusieurs caméras la
+saturent. Les enregistrements occupent le
 volume `frigate-media` ; régler leur conservation selon le disque.
 
 Déployé en production depuis le 8 décembre 2026. Restent à valider en réel :

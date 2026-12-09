@@ -153,8 +153,9 @@ services:
       resources:
         limits:
           cpus: "2.00"
-          # About 1.1 GB with one camera, tmpfs caches included; raise it for more cameras.
-          memory: 3G
+          # About 1.1 GB with one camera, tmpfs caches included; raise it for more
+          # cameras. Text search (semantic_search) adds about 1.5 GB.
+          memory: 4G
       restart_policy:
         condition: any
         delay: 10s

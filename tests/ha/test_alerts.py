@@ -163,6 +163,19 @@ class AlertsTests(HassTestCase):
         self.assertEqual(described, {**alert, "message": "Un livreur dépose un colis.", "data": {
             **alert["data"], "alert_once": True, "push": {"interruption-level": "passive"}}})
 
+    async def test_ai_descriptions_of_netvue_cameras_go_to_the_logbook(self):
+        await self.create_entry(name="Garage")
+        logged = []
+        self.hass.bus.async_listen("logbook_entry", lambda event: logged.append(event.data))
+        # No phone chosen: the logbook keeps the descriptions anyway.
+        for camera in ("garage", "someone_else"):
+            await self.receive(json.dumps({"type": "description", "id": "a", "camera": camera,
+                                           "description": "Une personne sonne."}),
+                               "frigate/tracked_object_update")
+        self.assertEqual(logged, [{"name": "Garage", "message": "Une personne sonne.",
+                                   "domain": "netvue_local", "entity_id": "camera.garage"}])
+        self.assertEqual(self.sent, [])
+
     async def test_alerts_outside_the_hours_are_not_sent(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")

@@ -3,20 +3,23 @@
 Frigate publishes its reviews on MQTT. The first time a review matches the
 bridge's options (cameras, objects, hours, delay between alerts), it goes to
 every phone (Home Assistant Companion app) chosen there, with the snapshot
-served by the Frigate integration. When Frigate's generative AI describes one of
-its objects, the description replaces the text of that notification.
+served by the Frigate integration. When Frigate's generative AI describes an
+object of a Netvue camera, the description goes to Home Assistant's logbook, on
+the camera, and replaces the text of the object's notification.
 """
 
 from datetime import datetime, time, timedelta
 import json
 import logging
 
-from homeassistant.components import mqtt
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components import logbook, mqtt
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util, slugify
 
+from .const import DOMAIN
 from .frigate import frigate_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,10 +91,15 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             update = json.loads(message.payload)
             description = str(update["description"]).strip()
             notification = notified.get(reviews.get(update["id"], ""))
+            camera = netvue_cameras(entry).get(update.get("camera"))
         except (ValueError, KeyError, TypeError, AttributeError):
             return
-        phones = entry.options.get(CONF_ALERT_PHONES)
-        if update.get("type") != "description" or not description or not notification or not phones:
+        if update.get("type") != "description" or not description or camera is None:
+            return
+        camera_id, subentry = camera
+        logbook.async_log_entry(hass, subentry.title, description, DOMAIN,
+                                _camera_entity(hass, entry, camera_id))
+        if not notification or not (phones := entry.options.get(CONF_ALERT_PHONES)):
             return
         # Quietly: the phone already rang for this alert.
         quiet = {"alert_once": True, "push": {"interruption-level": "passive"}}
@@ -101,6 +109,20 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     entry.async_on_unload(await mqtt.async_subscribe(hass, REVIEWS_TOPIC, review_received))
     entry.async_on_unload(
         await mqtt.async_subscribe(hass, DESCRIPTIONS_TOPIC, description_received))
+
+
+def netvue_cameras(entry: ConfigEntry) -> dict[str, tuple[str, ConfigSubentry]]:
+    """Subentry id and subentry of each Netvue camera, by its name in Frigate."""
+    # shortcut: a camera renamed in Frigate after being offered is not recognised.
+    return {frigate_name(camera): (camera_id, camera)
+            for camera_id, camera in entry.subentries.items()}
+
+
+def _camera_entity(hass: HomeAssistant, entry: ConfigEntry, camera_id: str) -> str | None:
+    registry = er.async_get(hass)
+    return next((entity.entity_id
+                 for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+                 if entity.domain == "camera" and entity.config_subentry_id == camera_id), None)
 
 
 def _remember(memory: dict, key: str, value) -> None:
@@ -153,11 +175,10 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     if not matches:
         return None
     chosen = entry.options.get(CONF_ALERT_CAMERAS)
-    # shortcut: a camera renamed in Frigate after being offered gets no alerts.
-    titles = {frigate_name(camera): camera.title for camera_id, camera in entry.subentries.items()
-              if not chosen or camera_id in chosen}
-    if (title := titles.get(after.get("camera"))) is None:
+    camera = netvue_cameras(entry).get(after.get("camera"))
+    if camera is None or (chosen and camera[0] not in chosen):
         return None
+    title = camera[1].title
     notification = {
         "title": title,
         "message": ", ".join(objects) or after.get("camera"),
