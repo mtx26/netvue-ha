@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Netvue Bridge",
-        "description": "Connects Home Assistant to the Netvue Bridge running on this host (127.0.0.1:8765). Cloudflare TURN is only needed for the live view and the microphone away from home: leave both fields empty for local use. Guide: https://github.com/mtx26/netvue-ha/blob/main/docs/acces-distant.md",
+        "description": "Connects Home Assistant to the Netvue Bridge running on this host (127.0.0.1:8765). Cloudflare TURN is only needed for the live view and the microphone away from home: leave both fields empty for local use. Guide: {turn_guide}",
         "data": {
           "turn_key_id": "TURN key ID",
           "turn_api_token": "TURN API token"

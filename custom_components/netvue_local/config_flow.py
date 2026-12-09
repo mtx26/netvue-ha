@@ -22,6 +22,7 @@ from .const import (
 from .rtsp import validate_host
 from .turn import async_get_turn_credentials
 
+TURN_GUIDE_URL = "https://github.com/mtx26/netvue-ha/wiki/acces-distant"
 _TURN_SCHEMA = vol.Schema({
     vol.Optional(CONF_TURN_KEY_ID): str,
     vol.Optional(CONF_TURN_API_TOKEN): TextSelector(
@@ -80,6 +81,7 @@ class NetvueConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user", errors=errors,
             data_schema=self.add_suggested_values_to_schema(
                 _TURN_SCHEMA, {CONF_TURN_KEY_ID: (user_input or {}).get(CONF_TURN_KEY_ID)}),
+            description_placeholders={"turn_guide": TURN_GUIDE_URL},
         )
 
     async def async_step_reconfigure(

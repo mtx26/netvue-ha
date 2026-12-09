@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Pont Netvue",
-        "description": "Relie Home Assistant au pont Netvue qui tourne sur cette machine (127.0.0.1:8765). Cloudflare TURN ne sert qu'au direct et au micro hors du domicile : laissez les deux champs vides pour un usage local. Guide : https://github.com/mtx26/netvue-ha/blob/main/docs/acces-distant.md",
+        "description": "Relie Home Assistant au pont Netvue qui tourne sur cette machine (127.0.0.1:8765). Cloudflare TURN ne sert qu'au direct et au micro hors du domicile : laissez les deux champs vides pour un usage local. Guide : {turn_guide}",
         "data": {
           "turn_key_id": "ID de la clé TURN",
           "turn_api_token": "Jeton API TURN"
