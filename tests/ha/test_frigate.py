@@ -7,8 +7,10 @@ from aiohttp import web
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentry
 
+from custom_components.netvue_local.alerts import alert_notification
 from custom_components.netvue_local.frigate import async_add_to_frigate
 from harness import STREAM_NAME, HassTestCase, _free_port
+from test_alerts import review
 
 STREAM_URL = f"rtsp://127.0.0.1:8554/{STREAM_NAME}"
 
@@ -115,20 +117,50 @@ class FrigateTests(HassTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(self.frigate.requests, [])
 
+    async def test_alerts_follow_the_frigate_name_after_a_rename_in_home_assistant(self):
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        subentry = cam.entry.subentries[cam.id]
+        self.assertEqual(subentry.data["frigate_camera"], "entree")
+        self.hass.config_entries.async_update_subentry(cam.entry, subentry, title="Porte")
+        await self.hass.async_block_till_done()
+        self.assertEqual(alert_notification(cam.entry, review("entree"))["title"], "Porte")
+        self.assertIsNone(alert_notification(cam.entry, review("porte")))
+
+    async def test_cameras_are_added_one_after_the_other_with_one_frigate_reload(self):
+        await self.create_entry(name="Garage")
+        await self.create_entry(host="192.168.10.3", name="Jardin")
+        frigate = await self.add_frigate_entry()
+        await self.hass.config_entries.async_reload(self.bridge_entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual([method for method, *_ in self.frigate.requests],
+                         ["GET", "PUT", "PUT", "PUT"] * 2)
+        self.assertEqual(self.reloads, [frigate.entry_id])
+
     async def test_camera_whose_stream_frigate_reads_is_left_alone(self):
         await self.add_frigate_entry()
-        for source in (
-            f"rtsp://localhost:8554/{STREAM_NAME}_sd",
-            f"ffmpeg:rtsp://192.168.1.4:8554/{STREAM_NAME}#video=copy",
+        reader = {"ffmpeg": {"inputs": [
+            {"path": "rtsp://192.168.1.5/live", "roles": ["record"]},
+            {"path": f"rtsp://localhost:8554/{STREAM_NAME}_sd", "roles": ["detect"]},
+        ]}}
+        for config in (
+            # Under another name, read directly or through a go2rtc restream.
+            {"cameras": {"other": {}, "porch": reader}, "go2rtc": {}},
+            {"cameras": {}, "go2rtc": {"streams": {
+                "porch": [f"ffmpeg:rtsp://192.168.1.4:8554/{STREAM_NAME}#video=copy"]}}},
         ):
-            with self.subTest(source=source):
+            with self.subTest(config=config):
                 self.frigate.requests.clear()
-                # Under another name, through a go2rtc restream.
-                self.frigate.config["go2rtc"]["streams"] = {"porch": [source]}
+                self.frigate.config = config
                 cam = await self.create_entry(name="Garage")
                 self.assertEqual(self.changes(), [])
                 self.assertEqual(self.reloads, [])
-                self.assertTrue(cam.entry.subentries[cam.id].data["frigate_offered"])
+                data = cam.entry.subentries[cam.id].data
+                self.assertEqual((data["frigate_offered"], data["frigate_camera"]),
+                                 (True, "porch"))
+                self.assertEqual(alert_notification(cam.entry, review("porch"))["title"],
+                                 "Garage")
+                self.assertIsNone(alert_notification(cam.entry, review("garage")))
                 await self.remove(cam)
 
     async def test_name_taken_in_frigate_is_not_overwritten(self):
@@ -153,9 +185,9 @@ class FrigateTests(HassTestCase):
         cam = await self.create_entry()
         camera = cam.entry.subentries[cam.id]
         await self.remove(cam)
-        await async_add_to_frigate(self.hass, cam.entry, ConfigSubentry(
+        await async_add_to_frigate(self.hass, cam.entry, [ConfigSubentry(
             data=MappingProxyType({"host": camera.data["host"]}), subentry_type="camera",
-            title=camera.title, unique_id=camera.unique_id, subentry_id=cam.id))
+            title=camera.title, unique_id=camera.unique_id, subentry_id=cam.id)])
         self.assertEqual(cam.entry.subentries, {})
 
     async def test_refusing_frigate_does_not_block_the_camera(self):

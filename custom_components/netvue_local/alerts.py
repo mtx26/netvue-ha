@@ -1,8 +1,9 @@
 """Send each Frigate alert of a Netvue camera to the phones chosen on the bridge.
 
-Frigate publishes its reviews on MQTT. A new alert of a Netvue camera goes to
-every phone (Home Assistant Companion app) chosen in the bridge's options, with
-the snapshot served by the Frigate integration.
+Frigate publishes its reviews on MQTT. A new alert of a Netvue camera, or a
+detection promoted to an alert, goes to every phone (Home Assistant Companion
+app) chosen in the bridge's options, with the snapshot served by the Frigate
+integration.
 """
 
 import json
@@ -38,6 +39,8 @@ def available_phones(hass: HomeAssistant) -> dict[str, str]:
 async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Listen to Frigate's reviews while the entry is loaded, if MQTT is set up."""
     if not await mqtt.async_wait_for_mqtt_client(hass):
+        if entry.options.get(CONF_ALERT_PHONES):
+            _LOGGER.warning("Frigate alerts are not sent: the MQTT integration is not set up")
         return
 
     @callback
@@ -54,17 +57,20 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
-    """Notification of a new alert of a Netvue camera, None for any other review."""
+    """Notification of a new or promoted alert of a Netvue camera, None for any other review."""
     try:
         review = json.loads(payload)
         after = review["after"]
         data = after.get("data") or {}
+        # Frigate promotes a detection to an alert with an update.
+        alert = after.get("severity") == "alert" and (
+            review.get("type") == "new"
+            or (review.get("type") == "update" and review["before"].get("severity") != "alert"))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    if review.get("type") != "new" or after.get("severity") != "alert":
+    if not alert:
         return None
-    # shortcut: a camera matches by the name it gets when offered to Frigate
-    # (frigate.py); one renamed in Frigate gets no alerts.
+    # shortcut: a camera renamed in Frigate after being offered gets no alerts.
     titles = {frigate_name(camera): camera.title for camera in entry.subentries.values()}
     if (title := titles.get(after.get("camera"))) is None:
         return None

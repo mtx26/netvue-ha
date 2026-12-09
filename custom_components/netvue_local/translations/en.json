@@ -163,6 +163,9 @@
           "alert_phones": "Leave empty to send no notification."
         }
       }
+    },
+    "error": {
+      "mqtt_required": "Alerts need the MQTT integration, connected to the broker Frigate publishes on. Chosen phones get alerts once it is set up and Netvue Local is reloaded."
     }
   }
 }

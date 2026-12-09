@@ -62,6 +62,8 @@ Règles :
 
 - une caméra dont Frigate lit déjà le flux, sous n'importe quel nom, est
   laissée telle quelle ;
+- les caméras sont proposées l'une après l'autre, et l'intégration Frigate
+  n'est rechargée qu'une fois si l'une d'elles a été ajoutée ;
 - une caméra retirée ensuite de Frigate n'y revient pas ;
 - un nom déjà pris dans Frigate n'est jamais écrasé (avertissement dans le
   journal HA) ;
@@ -85,14 +87,24 @@ téléphone coché, rien n'est envoyé ; le choix s'applique sans redémarrage.
 
 La notification porte le nom de la caméra, les objets détectés (en anglais,
 comme dans Frigate) et la capture de l'alerte, servie par l'intégration
-Frigate. Seules les nouvelles alertes sont envoyées, pas les détections.
+Frigate. Sont envoyées les nouvelles alertes et les détections que Frigate
+promeut ensuite en alerte, une seule notification par alerte ; pas les
+simples détections.
+
+Une caméra est reconnue par son nom dans Frigate : celui que Netvue Local lui
+a donné, ou celui sous lequel il l'a trouvée en lisant le flux du pont (pour
+une source go2rtc, le nom du flux go2rtc) ; renommer ensuite la caméra dans
+HA ne coupe pas ses alertes. Une caméra dont ce nom n'est pas connu (proposée
+par une version antérieure, Frigate absent, nom déjà pris) est reconnue par le
+nom tiré de celui de HA (`Entrée` → `entree`).
 
 Prérequis et limites :
 
 - l'intégration MQTT de HA, sur le broker où Frigate publie, avec le préfixe
-  de sujets par défaut `frigate` ;
-- la caméra doit garder dans Frigate le nom que Netvue Local lui donne
-  (`Entrée` → `entree`) ;
+  de sujets par défaut `frigate`. Sans elle, le formulaire **Configurer**
+  l'indique, et le journal HA avertit au chargement si des téléphones sont
+  cochés ; recharger Netvue Local après avoir installé MQTT ;
+- une caméra renommée dans Frigate après coup ne reçoit plus d'alertes ;
 - toucher la notification ouvre l'application, pas une page précise.
 
 ## Mesures et limites

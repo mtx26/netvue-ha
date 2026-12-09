@@ -5,6 +5,7 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import mqtt
 from homeassistant.config_entries import (
     ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow,
     SubentryFlowResult,
@@ -125,8 +126,11 @@ class AlertsOptionsFlow(OptionsFlow):
         chosen = self.config_entry.options.get(CONF_ALERT_PHONES, [])
         # A chosen phone since removed stays listed, so it can be unticked.
         phones = {service: service for service in chosen} | available_phones(self.hass)
+        # Shown, not blocking: the phones apply once MQTT is set up.
+        errors = (None if self.hass.config_entries.async_loaded_entries(mqtt.DOMAIN)
+                  else {"base": "mqtt_required"})
         return self.async_show_form(
-            step_id="init",
+            step_id="init", errors=errors,
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
                 vol.Optional(CONF_ALERT_PHONES): SelectSelector(SelectSelectorConfig(
                     options=[SelectOptionDict(value=service, label=name)

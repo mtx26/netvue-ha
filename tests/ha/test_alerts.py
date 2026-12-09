@@ -12,8 +12,8 @@ from custom_components.netvue_local.alerts import alert_notification
 from harness import HassTestCase
 
 
-def review(camera="garage", severity="alert", kind="new", **data):
-    return json.dumps({"type": kind, "after": {
+def review(camera="garage", severity="alert", kind="new", before=None, **data):
+    return json.dumps({"type": kind, "before": {"severity": before or severity}, "after": {
         "id": "1733-abc", "camera": camera, "severity": severity,
         "data": {"objects": ["person"], "detections": ["1733.5-xyz"], **data},
     }})
@@ -132,15 +132,49 @@ class AlertsTests(HassTestCase):
             await self.create_entry(name="Garage")
         self.assertEqual(self.listeners, [])
 
+    async def test_without_mqtt_chosen_phones_are_warned_about(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        with patch.object(alerts.mqtt, "async_wait_for_mqtt_client",
+                          AsyncMock(return_value=False)):
+            # No MQTT entry loaded.
+            flow = self.hass.config_entries.options
+            result = await flow.async_init(self.bridge_entry.entry_id)
+            self.assertEqual(result["errors"], {"base": "mqtt_required"})
+            # The phones can still be chosen, for when MQTT is set up.
+            result = await flow.async_configure(result["flow_id"], {"alert_phones": [mine]})
+            self.assertEqual(result["type"], "create_entry")
+            with self.assertLogs(alerts.__name__, "WARNING") as logs:
+                await self.hass.config_entries.async_reload(self.bridge_entry.entry_id)
+                await self.hass.async_block_till_done()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("MQTT", logs.output[0])
+
+    async def test_with_mqtt_the_options_show_no_error(self):
+        await self.setup_bridge()
+        mqtt_entry = config_entries.ConfigEntry(
+            data={}, domain="mqtt", title="MQTT", version=1, minor_version=1, source="user",
+            options={}, unique_id=None, discovery_keys={}, subentries_data=(),
+        )
+        mqtt_entry._async_set_state(self.hass, config_entries.ConfigEntryState.LOADED, None)
+        self.hass.config_entries._entries[mqtt_entry.entry_id] = mqtt_entry
+        result = await self.hass.config_entries.options.async_init(self.bridge_entry.entry_id)
+        self.assertFalse(result["errors"])
+
 
 class AlertNotificationTests(HassTestCase):
-    async def test_only_new_alerts_of_netvue_cameras_become_notifications(self):
+    async def test_only_new_or_promoted_alerts_of_netvue_cameras_become_notifications(self):
         camera = await self.create_entry(name="Entrée")
         entry = camera.entry
         self.assertEqual(alert_notification(entry, review("entree"))["title"], "Entrée")
+        # Frigate promotes a detection to an alert with an update.
+        promoted = review("entree", kind="update", before="detection")
+        self.assertEqual(alert_notification(entry, promoted)["title"], "Entrée")
         for payload in (
             review("entree", severity="detection"),
             review("entree", kind="update"),
+            review("entree", severity="detection", kind="update", before="detection"),
+            json.dumps({"type": "update", "after": {"camera": "entree", "severity": "alert"}}),
             review("entree", kind="end"),
             review("driveway"),
             "not json",

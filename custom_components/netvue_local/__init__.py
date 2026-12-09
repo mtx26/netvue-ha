@@ -50,11 +50,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(hass, async_setup_alerts(hass, entry), f"{DOMAIN}_alerts")
-    for subentry_id in coordinator.cameras:
-        entry.async_create_task(
-            hass, async_add_to_frigate(hass, entry, entry.subentries[subentry_id]),
-            f"{DOMAIN}_frigate",
-        )
+    cameras = [entry.subentries[subentry_id] for subentry_id in coordinator.cameras]
+    entry.async_create_task(hass, async_add_to_frigate(hass, entry, cameras), f"{DOMAIN}_frigate")
     return True
 
 
