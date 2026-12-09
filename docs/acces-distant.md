@@ -18,8 +18,7 @@ Le pont obtient auprès de Cloudflare des identifiants temporaires (valables
 configuration ICE que HA transmet au navigateur et à go2rtc. La clé et le
 jeton ne quittent jamais le serveur.
 
-**État :** implémenté et testé hors ligne ; l'usage réel à distance par le
-relais reste à valider.
+**État :** validé en réel le 09/12/2026 en 4G : vidéo et micro.
 
 ## 1. Créer une clé TURN
 

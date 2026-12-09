@@ -134,8 +134,8 @@ Comportement :
   parole ne coupe pas la vidéo.
 
 Validé en réel en décembre 2026 : son audible sur le haut-parleur depuis le
-navigateur et l'iPhone, sur le LAN. Hors du domicile, voir
-[Accès distant](./acces-distant.md).
+navigateur et l'iPhone, sur le LAN puis en 4G par TURN (voir
+[Accès distant](./acces-distant.md)).
 
 ## Exemple : alerte « caméra indisponible »
 

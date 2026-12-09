@@ -109,7 +109,7 @@ Le pont n'écrit ni vidéo ni clé sur disque.
 | Protocole, vidéo, son, sous-flux, reconnexions | Tests synthétiques (simulateur) et essais courts sur caméras réelles |
 | Pont = caméra RTSP | En production depuis le 08/12/2026 (deux caméras) |
 | Micro par le lecteur natif HA | Validé en réel le 09/12/2026 (navigateur, iPhone, LAN) |
-| Accès distant par TURN | À valider en réel |
+| Accès distant par TURN | Validé en réel le 09/12/2026 (4G, vidéo et micro) |
 | Frigate | Déployé ; détection et enregistrement réels à observer |
 | Configuration HA native (0.6.0) | Testée hors ligne ; essai sur l'installation réelle à faire |
 
