@@ -222,13 +222,13 @@ Avec Google Gemini :
        provider: gemini
        api_key: "{FRIGATE_GEMINI_API_KEY}"
        # gemini-2.5-flash est refusé aux nouveaux comptes. Mesuré dans Frigate :
-       # 5 s par description avec flash-lite et une réflexion minimale, 40 s
-       # avec gemini-3.5-flash, un peu plus précis.
+       # 4 s par description avec flash-lite et une réflexion « low » (chien et
+       # objets portés vus), 40 s avec gemini-3.5-flash, sans gain net.
        model: gemini-3.5-flash-lite
        roles: [descriptions]
        runtime_options:
          thinking_config:
-           thinking_level: minimal
+           thinking_level: low
    objects:
      genai:
        enabled: true
@@ -240,12 +240,21 @@ Avec Google Gemini :
        object_prompts:
          person: >-
            Ces images montrent une personne filmée par une caméra de maison.
-           En une seule phrase courte en français, décris ce qu'elle fait
-           réellement, sans décrire ses vêtements et sans lui prêter une
-           intention que les images ne montrent pas. Commence par
-           « Livraison : » seulement si un colis, ou une tenue de livreur ou
-           de facteur, est clairement visible.
+           En une ou deux phrases en français, décris précisément ce qu'elle
+           fait, et mentionne ce qui l'accompagne seulement si c'est visible :
+           animal (chien, chat…), objet porté ou déposé (sac, carton, colis,
+           outil), vélo ou véhicule. Ne dis rien de ce qui est absent, ne
+           décris pas ses vêtements et n'invente rien que les images ne
+           montrent pas. Commence par « Livraison : » seulement si un colis,
+           ou une tenue de livreur ou de facteur, est clairement visible.
    ```
+
+Le flux HD n'améliore pas nettement les descriptions : Frigate découpe la
+personne dans les images de détection (sous-flux 640×360), et c'est le flou de
+mouvement, pas la définition, qui limite les détails. Mesuré sur le garage :
+décoder le flux HD coûte 7 % d'un cœur contre 1 % pour le sous-flux, et la
+détection en 1080p demanderait environ 60 Mo de `/dev/shm` par caméra (256 Mo
+dans la stack) ; à réserver aux objets lointains ou petits.
 
 Chaque description entre aussi dans le **journal** de Home Assistant, sur
 l'entité caméra, même sans téléphone choisi : **Journal**, ou l'historique de
