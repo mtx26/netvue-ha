@@ -61,7 +61,7 @@ alors l'adresse.
 |---|---|---|
 | *(nom de la caméra)* | Caméra | Direct, son et micro par le go2rtc de HA ; image instantanée |
 | Caméra indisponible | Capteur binaire (problème) | `on` quand le flux RTSP du pont n'annonce pas de vidéo H.264 : pratique pour les alertes |
-| Détection Frigate indisponible | Capteur binaire (problème) | `on` quand le sous-flux `_sd`, sur lequel Frigate détecte, ne reçoit plus d'images ; inconnu sans sous-flux ou en SD seulement (le flux principal sert alors la détection) |
+| Détection Frigate indisponible | Capteur binaire (problème) | `on` quand le sous-flux `_sd`, sur lequel Frigate détecte, ne reçoit plus d'images ; inconnu sans sous-flux ; en SD seulement, suit le flux unique, qui sert aussi la détection |
 | État de la session | Capteur (diagnostic) | `supervising`, `stopping`, `stopped`, `failed` ; attribut `error` en cas d'échec |
 | Diagnostic caméra | Capteur (diagnostic) | Cause lisible, voir ci-dessous |
 | Images par seconde | Capteur | Cadence publiée du flux principal ; sous 3, images-clés seules |

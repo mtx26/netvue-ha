@@ -1,10 +1,11 @@
-"""Problems of a camera: its stream, or the sub-stream Frigate detects on, is unavailable."""
+"""Problems of a camera: its stream, or the stream Frigate detects on, is unavailable."""
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .const import QUALITY_SD
 from .coordinator import NetvueEntity
 
 PARALLEL_UPDATES = 0
@@ -42,6 +43,9 @@ class NetvueDetectionUnavailableSensor(NetvueEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         # No session while the bridge itself is unreachable.
         session = self.data.session if self.data is not None else None
+        if session is not None and session.quality == QUALITY_SD:
+            # One SD session serves the main stream and the sub-stream.
+            return not self.data.rtsp_available
         if session is None or session.sub_stream is None:
             return None
         return session.sub_stream == "unavailable"

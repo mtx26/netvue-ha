@@ -354,6 +354,21 @@ class EntityTests(HassTestCase):
         await self.refresh()
         self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
 
+    async def test_sd_only_detection_follows_the_one_stream(self):
+        cam = await self.create_entry()
+        detection = self.entity_id(cam, "binary_sensor", "detection")
+        camera = self.bridge.cameras["192.168.10.2"]
+        camera["quality"] = "sd"
+        subentry = cam.entry.subentries[cam.id]
+        self.hass.config_entries.async_update_subentry(
+            cam.entry, subentry, data={**subentry.data, "quality": "sd"})
+        await self.hass.async_block_till_done()
+        await self.refresh()
+        self.assertEqual(self.hass.states.get(detection).state, "off")
+        self.rtsp_available = False
+        await self.refresh()
+        self.assertEqual(self.hass.states.get(detection).state, "on")
+
     async def test_bridge_outage_is_logged_once_and_does_not_hide_a_live_stream(self):
         cam = await self.create_entry()
         await self.bridge.stop()
