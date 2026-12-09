@@ -244,10 +244,7 @@ Avec Google Gemini :
            réellement, sans décrire ses vêtements et sans lui prêter une
            intention que les images ne montrent pas. Commence par
            « Livraison : » seulement si un colis, ou une tenue de livreur ou
-           de facteur, est clairement visible. Commence par « Suspect : »
-           seulement si elle fait clairement un geste anormal : essayer
-           d'ouvrir une porte ou une portière, forcer, escalader ou se cacher.
-           Dans le doute, n'utilise aucun de ces débuts.
+           de facteur, est clairement visible.
    ```
 
 Chaque description entre aussi dans le **journal** de Home Assistant, sur
