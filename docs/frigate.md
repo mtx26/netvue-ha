@@ -221,7 +221,8 @@ Avec Google Gemini :
      gemini:
        provider: gemini
        api_key: "{FRIGATE_GEMINI_API_KEY}"
-       model: gemini-2.5-flash
+       # gemini-2.5-flash est refusé aux nouveaux comptes.
+       model: gemini-3.5-flash-lite
        roles: [descriptions]
    objects:
      genai:
@@ -242,7 +243,7 @@ Avec Google Gemini :
    ```
 
 Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
-`gemini-2.5-flash`. Les descriptions apparaissent aussi dans Frigate
+`gemini-3.5-flash-lite` ; la réponse arrive en quelques secondes. Les descriptions apparaissent aussi dans Frigate
 (**Explorer**). Seules les alertes déjà notifiées sont mises à jour : une
 description ne contourne ni la plage horaire ni le délai entre deux alertes.
 
