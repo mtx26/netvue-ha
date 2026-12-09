@@ -9,13 +9,19 @@ import (
 	"time"
 )
 
-// DecodeVideoPixel decodes the first frames of the wanted geometry from a
-// stream URL with an independent decoder (ffmpeg) and returns the RGB colour
-// of the first one. The geometry filter rejects frames of any other size.
+// PixelFilter scales each frame to one pixel for colour checks and makes
+// FFmpeg fail on a frame of any other geometry: crop re-evaluates its size
+// at every input change (select only knows iw and ih from FFmpeg 7.1).
+func PixelFilter(width, height int) string {
+	return fmt.Sprintf(`crop=w=if(eq(iw\,%d)*eq(ih\,%d)\,iw\,0):h=ih,scale=1:1`, width, height)
+}
+
+// DecodeVideoPixel decodes the first frames from a stream URL with an
+// independent decoder (ffmpeg) and returns the RGB colour of the first one.
+// It fails if a frame does not have the wanted geometry.
 func DecodeVideoPixel(ctx context.Context, ffmpeg, url string, width, height int) ([3]byte, error) {
-	filter := fmt.Sprintf(`select=eq(iw\,%d)*eq(ih\,%d),scale=1:1`, width, height)
 	command := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-		"-i", url, "-an", "-vf", filter, "-frames:v", "2", "-fps_mode", "passthrough",
+		"-i", url, "-an", "-vf", PixelFilter(width, height), "-frames:v", "2", "-fps_mode", "passthrough",
 		"-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
 	var stderr bytes.Buffer
 	command.Stderr = &stderr

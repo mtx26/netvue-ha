@@ -96,10 +96,8 @@ type multiCameraDecoder struct {
 func startMultiCameraDecoder(t *testing.T, ffmpeg, url string, width, height int) *multiCameraDecoder {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	// Reject frames of the wrong resolution before scaling for colour checks.
-	filter := fmt.Sprintf(`select=eq(iw\,%d)*eq(ih\,%d),scale=1:1`, width, height)
 	command := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-rtsp_transport", "tcp", "-i", url, "-an", "-vf", filter,
+		"-rtsp_transport", "tcp", "-i", url, "-an", "-vf", netvuetest.PixelFilter(width, height),
 		"-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
