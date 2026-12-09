@@ -221,10 +221,14 @@ Avec Google Gemini :
      gemini:
        provider: gemini
        api_key: "{FRIGATE_GEMINI_API_KEY}"
-       # gemini-2.5-flash est refusé aux nouveaux comptes ; la version
-       # « lite » suit moins bien la consigne (« Suspect » à tort).
-       model: gemini-3.5-flash
+       # gemini-2.5-flash est refusé aux nouveaux comptes. Mesuré dans Frigate :
+       # 5 s par description avec flash-lite et une réflexion minimale, 40 s
+       # avec gemini-3.5-flash, un peu plus précis.
+       model: gemini-3.5-flash-lite
        roles: [descriptions]
+       runtime_options:
+         thinking_config:
+           thinking_level: minimal
    objects:
      genai:
        enabled: true
@@ -266,7 +270,8 @@ dans **Explorer**. Le modèle (jina-clip-v1, téléchargé au premier démarrage
 occupe environ 1,5 Go de mémoire.
 
 Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
-`gemini-3.5-flash` ; la réponse arrive en quelques secondes. Les descriptions apparaissent aussi dans Frigate
+`gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), la
+description peut manquer : l'alerte, elle, est déjà partie. Les descriptions apparaissent aussi dans Frigate
 (**Explorer**). Seules les alertes déjà notifiées sont mises à jour : une
 description ne contourne ni la plage horaire ni le délai entre deux alertes.
 

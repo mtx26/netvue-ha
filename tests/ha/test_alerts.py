@@ -256,6 +256,8 @@ class AlertNotificationTests(HassTestCase):
             "not json",
             json.dumps({"type": "new"}),
             json.dumps({"type": "new", "after": None}),
+            json.dumps({"type": "new", "after": {"id": ["x"], "camera": ["entree"],
+                                                 "severity": "alert"}}),
             json.dumps([]),
         ):
             with self.subTest(payload=payload):

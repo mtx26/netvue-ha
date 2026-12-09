@@ -158,7 +158,8 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     try:
         review = json.loads(payload)
         after = review["after"]
-        review_id = after["id"]
+        review_id = str(after["id"])
+        frigate_camera = str(after.get("camera"))
         data = after.get("data") or {}
         detections = [str(object_id) for object_id in data.get("detections") or []]
         # Frigate marks objects confirmed by a second model with "-verified".
@@ -175,14 +176,14 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     if not matches:
         return None
     chosen = entry.options.get(CONF_ALERT_CAMERAS)
-    camera = netvue_cameras(entry).get(after.get("camera"))
+    camera = netvue_cameras(entry).get(frigate_camera)
     if camera is None or (chosen and camera[0] not in chosen):
         return None
     title = camera[1].title
     notification = {
         "title": title,
-        "message": ", ".join(objects) or after.get("camera"),
-        "data": {"group": f"frigate-{after.get('camera')}", "tag": review_id},
+        "message": ", ".join(objects) or frigate_camera,
+        "data": {"group": f"frigate-{frigate_camera}", "tag": review_id},
         "detections": detections,
     }
     if detections:
