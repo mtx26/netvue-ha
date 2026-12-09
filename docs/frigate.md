@@ -123,7 +123,12 @@ Règles :
 - une caméra retirée ensuite de Frigate n'y revient pas ;
 - un nom déjà pris dans Frigate n'est jamais écrasé (avertissement dans le
   journal HA) ;
-- rien n'est jamais modifié ni supprimé dans Frigate ;
+- si l'IPv4 d'une caméra change (⋮ → **Reconfigurer**), sa caméra Frigate et
+  son flux go2rtc passent sur le nouveau flux du pont, à chaud et sous le même
+  nom (alertes inchangées) ; Frigate injoignable : réessayé au chargement
+  suivant ;
+- renommer une caméra dans HA garde son nom dans Frigate et ses alertes ;
+- rien d'autre n'est jamais modifié ni supprimé dans Frigate ;
 - une URL authentifiée (port 8971) est refusée : ajouter alors la caméra avec
   l'assistant de Frigate ;
 - le son du direct et le micro de Frigate n'arrivent qu'à son prochain

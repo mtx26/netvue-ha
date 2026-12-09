@@ -207,3 +207,99 @@ class FrigateTests(HassTestCase):
         cam = await self.create_entry()
         self.assertEqual(self.frigate.requests, [])
         self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
+
+    async def move(self, cam, host):
+        """Change the camera's address, as its reconfigure step does."""
+        subentry = cam.entry.subentries[cam.id]
+        self.hass.config_entries.async_update_subentry(
+            cam.entry, subentry, unique_id=host, data={**subentry.data, "host": host})
+        await self.hass.async_block_till_done()
+
+    async def test_frigate_follows_a_new_camera_address(self):
+        await self.add_frigate_entry()
+        await self.create_entry(host="192.168.10.20", name="Garage")
+        cam = await self.create_entry(name="Entrée")
+        old, new = STREAM_URL, "rtsp://127.0.0.1:8554/netvue_192_168_10_9"
+        garage_url = "rtsp://127.0.0.1:8554/netvue_192_168_10_20"
+        self.frigate.config = {
+            "cameras": {"entree": {"ffmpeg": {"inputs": [
+                {"path": f"{old}_sd", "roles": ["detect"], "input_args": []},
+                {"path": old, "roles": ["record"], "input_args": []},
+                # Another camera's stream and a stream off the bridge stay.
+                {"path": garage_url, "roles": ["audio"], "input_args": []},
+                {"path": "rtsp://192.168.1.5/live", "roles": [], "input_args": []},
+            ]}}},
+            "go2rtc": {"streams": {"entree": [f"{old}#backchannel=0", old,
+                                              "ffmpeg:entree#audio=opus"]}},
+        }
+        self.frigate.requests.clear()
+        self.reloads.clear()
+        await self.move(cam, "192.168.10.9")
+        sources = [f"{new}#backchannel=0", new, "ffmpeg:entree#audio=opus"]
+        self.assertEqual(self.changes(), [
+            ("PUT", "config/set", {
+                "requires_restart": 0,
+                "update_topic": "config/cameras/entree/ffmpeg",
+                "config_data": {"cameras": {"entree": {"ffmpeg": {"inputs": [
+                    {"path": f"{new}_sd", "roles": ["detect"], "input_args": []},
+                    {"path": new, "roles": ["record"], "input_args": []},
+                    {"path": garage_url, "roles": ["audio"], "input_args": []},
+                    {"path": "rtsp://192.168.1.5/live", "roles": [], "input_args": []},
+                ]}}}},
+            }, {}),
+            ("PUT", "config/set", {
+                "requires_restart": 0,
+                "config_data": {"go2rtc": {"streams": {"entree": sources}}},
+            }, {}),
+            ("PUT", "go2rtc/streams/entree", None, {"src": sources[0]}),
+        ])
+        # Same camera name in Frigate: its integration needs no reload.
+        self.assertEqual(self.reloads, [])
+        data = cam.entry.subentries[cam.id].data
+        self.assertEqual((data["frigate_host"], data["frigate_camera"]),
+                         ("192.168.10.9", "entree"))
+        self.assertEqual(alert_notification(cam.entry, review("entree"))["title"], "Entrée")
+
+        # Followed once: the next loads ask Frigate nothing.
+        self.frigate.requests.clear()
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.frigate.requests, [])
+
+    async def test_moved_camera_no_longer_in_frigate_is_not_added_back(self):
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        self.frigate.requests.clear()
+        await self.move(cam, "192.168.10.9")
+        self.assertEqual([method for method, *_ in self.frigate.requests], ["GET"])
+        self.assertEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")
+
+    async def test_camera_offered_before_addresses_were_stored_is_checked_once(self):
+        await self.add_frigate_entry()
+        self.frigate.config = {"cameras": {"entree": {"ffmpeg": {"inputs": [
+            {"path": STREAM_URL, "roles": ["detect"]}]}}}, "go2rtc": {}}
+        cam = await self.create_entry(name="Entrée")
+        subentry = cam.entry.subentries[cam.id]
+        self.hass.config_entries.async_update_subentry(cam.entry, subentry, data={
+            "host": subentry.data["host"], "frigate_offered": True})
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.frigate.requests.clear()
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.frigate.requests, [])
+        self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "entree")
+
+    async def test_refused_move_is_retried_at_the_next_load(self):
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        self.frigate.status = 401
+        with self.assertLogs("custom_components.netvue_local", "WARNING") as logs:
+            await self.move(cam, "192.168.10.9")
+        self.assertIn("not moved", logs.output[0])
+        self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
+        self.assertNotEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")
+        self.frigate.status = 200
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")

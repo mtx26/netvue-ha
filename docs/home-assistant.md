@@ -24,7 +24,7 @@ chacune.
 | Action | Où | Effet |
 |---|---|---|
 | Ajouter | Page de l'intégration → **Ajouter une caméra** | Recherche LAN par le pont, liste des caméras trouvées non configurées ; saisie libre d'une IPv4 privée possible ; un nom. La session démarre aussitôt |
-| Renommer, changer l'IPv4 | ⋮ de la caméra → **Reconfigurer** | Changer l'IPv4 arrête l'ancienne session et démarre la nouvelle |
+| Renommer, changer l'IPv4 | ⋮ de la caméra → **Reconfigurer** | Changer l'IPv4 arrête l'ancienne session et démarre la nouvelle ; Frigate suit le nouveau flux |
 | Supprimer | ⋮ de la caméra → **Supprimer** | Entités et appareil retirés, session du pont arrêtée |
 | Modifier ou désactiver TURN | ⋮ de l'entrée Netvue Bridge → **Reconfigurer** | ID de clé vide = TURN désactivé ; jeton vide = jeton enregistré conservé |
 | Supprimer l'intégration | ⋮ de l'entrée Netvue Bridge → **Supprimer** | Toutes les sessions du pont sont arrêtées |
