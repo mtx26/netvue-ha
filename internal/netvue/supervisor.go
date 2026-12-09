@@ -69,7 +69,7 @@ func RunContinuousObserved(
 	var cached camera
 	runSession := func(ctx context.Context) error {
 		return runSessionWithCachedCamera(
-			ctx, source, target, output, 0, nil, live, onDiscovery, &cached, observe, quality, false,
+			ctx, source, target, output, 0, live, onDiscovery, &cached, observe, quality, false,
 		)
 	}
 	return superviseObserved(ctx, cameraLabel, runSession, continuousRetryPolicy, waitForRetry, observe)
@@ -81,7 +81,7 @@ func RunSubStream(ctx context.Context, source, target string, output RTSPOutput,
 	var cached camera
 	runSession := func(ctx context.Context) error {
 		return runSessionWithCachedCamera(
-			ctx, source, target, output, 0, nil, nil, nil, &cached, observe, QualitySD, true,
+			ctx, source, target, output, 0, nil, nil, &cached, observe, QualitySD, true,
 		)
 	}
 	return superviseObserved(ctx, target+" sub-stream", runSession, continuousRetryPolicy, waitForRetry, observe)

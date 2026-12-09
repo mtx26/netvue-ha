@@ -179,8 +179,8 @@ et ne garantissent pas la compatibilité des modèles Vigil.
   l'application ne prouve pas qu'une caméra donnée les annonce ou les utilise.
 - La commande `Q=5` utilise les directions `OFF=0`, `DEVICE2CLIENT=1`,
   `CLIENT2DEVICE=2` et `TWOWAY=3`. Le pont demande normalement
-  `DEVICE2CLIENT` ; son mode expérimental `talk` demande `TWOWAY` et envoie un
-  fichier AAC-LC/ADTS. L'APK utilise statiquement AAC-LC; le choix effectif
+  `DEVICE2CLIENT`, puis `TWOWAY` le temps de la parole du micro (trames
+  AAC-LC/ADTS). L'APK utilise statiquement AAC-LC; le choix effectif
   ADTS/LATM reste inconnu tant que les options exécutées et le flux émis ne
   sont pas observés.
 - Dans le code décompilé, `AndroidAECVoiceService.initAndStartRecord` démarre

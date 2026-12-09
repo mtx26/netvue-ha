@@ -19,7 +19,7 @@ localement, sans cloud, dans Home Assistant et Frigate.
 | Page | Pour… |
 |---|---|
 | [Fonctionnement](./fonctionnement.md) | Comprendre l'architecture, le cycle de vie d'une caméra, la vidéo, le son et le micro, la sécurité |
-| [Pont Go](./bridge.md) | Commandes `serve`/`run`/`test`/`talk`, API HTTP, serveur RTSP, limites vidéo |
+| [Pont Go](./bridge.md) | Commandes `serve`/`run`/`test`, API HTTP, serveur RTSP, limites vidéo |
 | [Tests et développement](./testing.md) | Compiler, lancer les tests Go et HA (y compris avec Docker), simulateur, CI |
 | [Roadmap](./roadmap.md) | Ce qui est fait, testé, validé en réel ou à faire |
 | [Schémas UML](../uml/README.md) | Diagrammes d'architecture et de séquence |

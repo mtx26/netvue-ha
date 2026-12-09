@@ -158,13 +158,13 @@ func TestReconnectUsesAuthenticatedEndpointWhenDiscoveryRepliesAreLost(t *testin
 	var cached camera
 	discoveries := 0
 	onDiscovery := func(DiscoveryResult) { discoveries++ }
-	conn, _, err := connectCamera(ctx, "127.0.0.1", sim.Host(), &cached, onDiscovery, false)
+	conn, _, err := connectCamera(ctx, "127.0.0.1", sim.Host(), &cached, onDiscovery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
 	sim.DropDiscoveryReplies(true)
-	conn, _, err = connectCamera(ctx, "127.0.0.1", sim.Host(), &cached, onDiscovery, false)
+	conn, _, err = connectCamera(ctx, "127.0.0.1", sim.Host(), &cached, onDiscovery)
 	if err != nil {
 		t.Fatalf("reconnect with cached endpoint: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestReconnectRediscoveryAfterCachedAuthenticationRejection(t *testing.T) {
 	discoveries := 0
 	conn, _, err := connectCamera(ctx, "127.0.0.1", sim.Host(), &cached, func(DiscoveryResult) {
 		discoveries++
-	}, false)
+	})
 	if err != nil {
 		t.Fatalf("rediscover after stale authentication: %v", err)
 	}

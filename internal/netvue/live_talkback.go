@@ -1,7 +1,6 @@
 package netvue
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -157,11 +156,8 @@ func (stream *TalkStream) WriteADTS(ctx context.Context, frame []byte) error {
 	if ctx == nil {
 		return errors.New("talkback context is required")
 	}
-	if len(frame) > 8191 {
-		return talkFailure("invalid ADTS frame", ErrAudioFrame)
-	}
-	audio, err := readTalkAudio(bytes.NewReader(frame))
-	if err != nil || len(audio.frames) != 1 {
+	rate, channels, err := parseADTSFrame(frame)
+	if err != nil {
 		return talkFailure("expected one AAC-LC ADTS frame", ErrAudioFrame)
 	}
 	c := stream.owner
@@ -173,7 +169,7 @@ func (stream *TalkStream) WriteADTS(ctx context.Context, frame []byte) error {
 	if stream.closed || c.session != s || s.ctx.Err() != nil {
 		return ErrTalkClosed
 	}
-	if audio.rate != s.params.sampleRate || audio.channels != s.params.channels {
+	if rate != s.params.sampleRate || channels != s.params.channels {
 		return talkFailure("ADTS format does not match selected audio channel", ErrUnsupportedAudioParameters)
 	}
 	opCtx, cancel := context.WithCancel(ctx)
@@ -194,7 +190,7 @@ func (stream *TalkStream) WriteADTS(ctx context.Context, frame []byte) error {
 	if err := sendLivePacket(opCtx, s.writer, body, "live talkback media"); err != nil {
 		return talkFailure("audio send failed", err)
 	}
-	stream.next = nextTalkDeadline(stream.next, time.Now(), time.Duration(int64(1024)*int64(time.Second)/int64(audio.rate)))
+	stream.next = nextTalkDeadline(stream.next, time.Now(), time.Duration(int64(1024)*int64(time.Second)/int64(rate)))
 	return nil
 }
 

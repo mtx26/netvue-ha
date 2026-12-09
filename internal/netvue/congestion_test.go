@@ -58,7 +58,7 @@ func startCongestionCase(t *testing.T, audio bool, live *LiveTalkback, observe f
 	})
 	ctx := simulatorContext(t, 20*time.Second)
 	ctx, cancel := context.WithCancel(ctx)
-	conn, device, err := connectCamera(ctx, "127.0.0.1", camera.Host(), nil, nil, false)
+	conn, device, err := connectCamera(ctx, "127.0.0.1", camera.Host(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func startCongestionCase(t *testing.T, audio bool, live *LiveTalkback, observe f
 	}
 	c := &congestionCase{camera: camera, publisher: &deltaCountingPublisher{}, done: make(chan struct{}), ctx: ctx}
 	go func() {
-		c.err = receiveLiveObserved(ctx, conn, c.publisher, 2*time.Second, 3*time.Second, device.audio, nil, live, observe, QualityHD)
+		c.err = receiveLiveObserved(ctx, conn, c.publisher, 2*time.Second, 3*time.Second, device.audio, live, observe, QualityHD)
 		close(c.done)
 	}()
 	t.Cleanup(func() {

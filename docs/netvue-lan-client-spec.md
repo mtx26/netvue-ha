@@ -212,7 +212,7 @@ Après succès du login, envoyer par exemple :
 Les dates sont fictives. `P[0]=1` correspond à la tâche LIVE ; `P[1]`
 contient les couples `[type,niveau]` : vidéo `1`, audio `2`. Choix Go : `serve`
 demande la vidéo au niveau `1` pour le flux principal et `3`, sans audio, pour
-le sous-flux ; les commandes `test`, `run` et `talk` demandent le niveau `0`.
+le sous-flux ; les commandes `test` et `run` demandent le niveau `0`.
 L'audio est au niveau `0`. Le niveau est la qualité (0 AUTO, 1 HD, 2 BALANCE, 3 SD) ; sur
 les caméras testées, `1` donne 1080p, `2` et `3` 360p ; `0` démarre en 360p
 puis peut monter seul en 1080p

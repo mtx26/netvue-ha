@@ -41,10 +41,6 @@ func validateSessionDuration(duration time.Duration) error {
 // disables only the duration limit. Cancellation and stream failures can
 // still end the session.
 func RunSession(ctx context.Context, source, target, rtspURL string, duration time.Duration) error {
-	return runSession(ctx, source, target, rtspURL, duration, nil)
-}
-
-func runSession(ctx context.Context, source, target, rtspURL string, duration time.Duration, talk *talkAudio) error {
 	if err := validateSessionDuration(duration); err != nil {
 		return err
 	}
@@ -57,7 +53,7 @@ func runSession(ctx context.Context, source, target, rtspURL string, duration ti
 	}
 	defer server.Close()
 	return runSessionWithCachedCamera(
-		ctx, source, target, RTSPOutput{Server: server, Path: path}, duration, talk, nil, nil, nil, nil, QualityAuto, false,
+		ctx, source, target, RTSPOutput{Server: server, Path: path}, duration, nil, nil, nil, nil, QualityAuto, false,
 	)
 }
 
@@ -81,7 +77,6 @@ func runSessionWithCachedCamera(
 	source, target string,
 	output RTSPOutput,
 	duration time.Duration,
-	talk *talkAudio,
 	live *LiveTalkback,
 	onDiscovery func(DiscoveryResult),
 	cached *camera,
@@ -105,9 +100,7 @@ func runSessionWithCachedCamera(
 		return err
 	}
 
-	conn, device, err := connectCamera(
-		sessionCtx, sourceIP.String(), targetIP.String(), cached, onDiscovery, talk != nil,
-	)
+	conn, device, err := connectCamera(sessionCtx, sourceIP.String(), targetIP.String(), cached, onDiscovery)
 	if err != nil {
 		return err
 	}
@@ -121,17 +114,13 @@ func runSessionWithCachedCamera(
 	}
 	publisher := newVideoPublisher(output)
 	defer publisher.Close()
-	return receiveLiveObserved(sessionCtx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, requestAudio, talk, live, observe, quality)
+	return receiveLiveObserved(sessionCtx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, requestAudio, live, observe, quality)
 }
 
 func connectCamera(
 	ctx context.Context, source, target string, cached *camera, onDiscovery func(DiscoveryResult),
-	requireAudio bool,
 ) (net.Conn, camera, error) {
 	if cached != nil && cached.key != "" {
-		if requireAudio && !cached.audio {
-			return nil, camera{}, talkFailure("camera did not advertise an audio channel", ErrUnsupportedAudioParameters)
-		}
 		conn, err := connectAndAuthenticate(ctx, *cached)
 		if err == nil {
 			return conn, *cached, nil
@@ -146,9 +135,6 @@ func connectCamera(
 	}
 	if onDiscovery != nil {
 		onDiscovery(device.discoveryResult())
-	}
-	if requireAudio && !device.audio {
-		return nil, camera{}, talkFailure("camera did not advertise an audio channel", ErrUnsupportedAudioParameters)
 	}
 	conn, err := connectAndAuthenticate(ctx, device)
 	if err != nil {
@@ -290,18 +276,7 @@ func receiveLiveWithTimeoutsAndAudio(
 	silenceTimeout time.Duration,
 	requestAudio bool,
 ) error {
-	return receiveLiveTalk(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, nil)
-}
-
-func receiveLiveTalk(
-	ctx context.Context,
-	conn net.Conn,
-	publisher livePublisher,
-	startupTimeout, silenceTimeout time.Duration,
-	requestAudio bool,
-	talk *talkAudio,
-) (resultErr error) {
-	return receiveLiveWithTalkController(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, talk, nil)
+	return receiveLiveWithTalkController(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, nil)
 }
 
 func receiveLiveWithTalkController(
@@ -310,10 +285,9 @@ func receiveLiveWithTalkController(
 	publisher livePublisher,
 	startupTimeout, silenceTimeout time.Duration,
 	requestAudio bool,
-	talk *talkAudio,
 	live *LiveTalkback,
-) (resultErr error) {
-	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, talk, live, nil, QualityAuto)
+) error {
+	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, live, nil, QualityAuto)
 }
 
 func receiveLiveObserved(
@@ -322,11 +296,10 @@ func receiveLiveObserved(
 	publisher livePublisher,
 	startupTimeout, silenceTimeout time.Duration,
 	requestAudio bool,
-	talk *talkAudio,
 	live *LiveTalkback,
 	observe func(SessionEvent),
 	quality int,
-) (resultErr error) {
+) error {
 	if startupTimeout <= 0 || silenceTimeout <= 0 {
 		return fmt.Errorf("%w: video timeouts must be positive", ErrProtocol)
 	}
@@ -340,19 +313,16 @@ func receiveLiveObserved(
 	writer := &sessionWriter{Conn: conn}
 	receiver := liveReceiver{
 		ctx:            ctx,
-		cancel:         cancel,
 		conn:           conn,
 		writer:         writer,
 		publisher:      publisher,
 		startupTimeout: startupTimeout,
 		silenceTimeout: silenceTimeout,
-		talk:           talk,
 		live:           live,
 		audioRequested: requestAudio,
 		quality:        quality,
 		observe:        observe,
 	}
-	defer receiver.finishTalk(&resultErr)
 	// Control packets and non-video media cannot extend the first-video deadline.
 	receiver.startupDeadline = time.Now().Add(startupTimeout)
 	// Closing the connection cannot be undone by a later SetReadDeadline call.
@@ -362,10 +332,9 @@ func receiveLiveObserved(
 	defer stopCancel()
 	for {
 		now := time.Now()
-		if err := receiver.pollTalk(); err != nil {
-			return err
-		}
-		if done, err := receiver.finishSessionIfEnded(now); done {
+		if done, err := sessionEndResult(
+			ctx, publisher, receiver.lastPublished, silenceTimeout, now,
+		); done {
 			return err
 		}
 		if publisher.CurrentPublicationFrames() == 0 &&

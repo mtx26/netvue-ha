@@ -23,7 +23,6 @@ test ne doit recevoir l'adresse d'une caméra réelle.
 | `serve` | Production : API HTTP, serveur RTSP `127.0.0.1:8554`, deux sessions par caméra ajoutée par HA |
 | `run` | Une caméra supervisée jusqu'à Ctrl+C ou SIGTERM, servie à l'adresse `--rtsp` |
 | `test` | Session bornée par `--duration` (obligatoire, positive) |
-| `talk` | Expérimental : session bornée qui envoie un fichier AAC au haut-parleur |
 
 ```text
 netvue-bridge serve --source 192.168.10.10 --listen 127.0.0.1:8765
@@ -31,14 +30,11 @@ netvue-bridge test --source 192.168.10.10 --camera 192.168.10.20 \
   --rtsp rtsp://127.0.0.1:8560/netvue_test --duration 15s
 netvue-bridge run --source 192.168.10.10 --camera 192.168.10.20 \
   --rtsp rtsp://127.0.0.1:8560/netvue_test
-netvue-bridge talk --source 192.168.10.10 --camera 192.168.10.20 \
-  --rtsp rtsp://127.0.0.1:8560/netvue_test --duration 30s \
-  --audio clip.aac --delay 5s
 ```
 
 - `--source` : IPv4 locale du nœud sur le réseau des caméras (interface de
   découverte).
-- `test`, `run` et `talk` contactent une **caméra réelle** : à n'utiliser
+- `test` et `run` contactent une **caméra réelle** : à n'utiliser
   qu'avec autorisation, jamais en parallèle d'un `serve` qui gère la même
   caméra, et sur un autre port que 8554. L'URL `--rtsp` exige un hôte loopback,
   un port explicite et un chemin.
@@ -47,11 +43,7 @@ netvue-bridge talk --source 192.168.10.10 --camera 192.168.10.20 \
 - `run` réessaie les erreurs récupérables après 2, 4, 8, 16 puis 30 s au plus
   (retour à 2 s après 5 min stables), sans plafond ; refus d'authentification,
   configuration invalide et erreur critique arrêtent le programme.
-- `talk` : fichier AAC-LC/ADTS de 30 s au plus, à la fréquence et aux canaux
-  annoncés par la caméra ; la durée de session doit dépasser fichier et délai.
-  Il ouvre sa propre connexion caméra ; la restitution sur le haut-parleur par
-  cette commande n'est pas confirmée. Le micro de HA passe par le backchannel
-  de `serve`, pas par `talk`.
+- Le micro passe par le backchannel RTSP de `serve`.
 
 Variables d'environnement de `serve` : `NETVUE_SUB_STREAM=0` désactive le
 sous-flux `_sd` (utilisé par le scénario E2E de la CI) ;

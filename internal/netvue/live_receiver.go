@@ -27,17 +27,12 @@ const (
 
 type liveReceiver struct {
 	ctx             context.Context
-	cancel          context.CancelFunc
 	conn            net.Conn
 	writer          *sessionWriter
 	publisher       livePublisher
 	startupTimeout  time.Duration
 	silenceTimeout  time.Duration
-	talk            *talkAudio
 	live            *LiveTalkback
-	talkDone        chan error
-	talkStarted     bool
-	talkComplete    bool
 	channelReady    bool
 	audioRequested  bool
 	quality         int
@@ -61,68 +56,6 @@ type liveReceiver struct {
 	keyframesAlone  int // consecutive IDR access units without a P frame
 	aloneSince      time.Time
 	reselections    int // since the last P frame
-}
-
-func (receiver *liveReceiver) finishTalk(resultErr *error) {
-	wasCanceled := receiver.ctx.Err() != nil
-	receiver.cancel()
-	if receiver.talkDone == nil {
-		return
-	}
-	_ = receiver.conn.Close()
-	err := <-receiver.talkDone
-	if !wasCanceled && err != nil &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) {
-		*resultErr = talkFailure("audio send failed", err)
-	}
-}
-
-func (receiver *liveReceiver) pollTalk() error {
-	if receiver.talkDone == nil {
-		return nil
-	}
-	select {
-	case err := <-receiver.talkDone:
-		receiver.talkDone = nil
-		if err != nil {
-			return talkFailure("audio send failed", err)
-		}
-		receiver.talkComplete = true
-	default:
-	}
-	return nil
-}
-
-func (receiver *liveReceiver) finishSessionIfEnded(now time.Time) (bool, error) {
-	done, err := sessionEndResult(
-		receiver.ctx, receiver.publisher, receiver.lastPublished, receiver.silenceTimeout, now,
-	)
-	if !done {
-		return false, nil
-	}
-	if receiver.talk == nil ||
-		!errors.Is(context.Cause(receiver.ctx), errSessionDurationElapsed) ||
-		receiver.talkComplete {
-		return true, err
-	}
-	if receiver.talkDone != nil {
-		sendErr := <-receiver.talkDone
-		receiver.talkDone = nil
-		if sendErr == nil {
-			receiver.talkComplete = true
-		} else if !errors.Is(sendErr, context.Canceled) &&
-			!errors.Is(sendErr, context.DeadlineExceeded) {
-			return true, talkFailure("audio send failed", sendErr)
-		}
-	}
-	if !receiver.talkComplete {
-		return true, talkFailure(
-			"session duration elapsed before audio completed",
-			errSessionDurationElapsed,
-		)
-	}
-	return true, err
 }
 
 func (receiver *liveReceiver) readPacket(now time.Time) (Packet, bool, error) {
@@ -150,9 +83,6 @@ func (receiver *liveReceiver) readPacket(now time.Time) (Packet, bool, error) {
 	packet, err := ReadPacket(receiver.conn)
 	if err == nil {
 		return packet, false, nil
-	}
-	if talkErr := receiver.pollTalk(); talkErr != nil {
-		return Packet{}, false, talkErr
 	}
 	if contextError(receiver.ctx) != nil {
 		return Packet{}, true, nil
@@ -192,11 +122,6 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 	for _, unit := range units {
 		action, actionOK := unitInt(unit, "A")
 		version, versionOK := unitInt(unit, "V")
-		if receiver.talk != nil && actionOK && action == 5 {
-			if result, ok := unitInt(unit, "C"); !ok || result != 0 {
-				return talkFailure("audio direction rejected or invalid", ErrTalkback)
-			}
-		}
 		if receiver.live != nil && actionOK && action == 5 {
 			if result, ok := unitInt(unit, "C"); !ok || result != 0 {
 				receiver.talkDisabled = true
@@ -237,12 +162,6 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 					fmt.Errorf("%w: LIVE re-selection rejected, result_code=%d", ErrStreamInterrupted, result),
 				))
 			}
-			if receiver.talk != nil {
-				return talkFailure(
-					"LIVE audio selection rejected",
-					fmt.Errorf("selection rejected, result_code=%d", result),
-				)
-			}
 			if receiver.audioRequested && !receiver.audioFallback {
 				if err := sendLiveRequestChannels(receiver.ctx, receiver.writer, false, receiver.quality); err != nil {
 					return atStage("LIVE request", err)
@@ -260,9 +179,6 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 		oldAudio := receiver.selectedAudio
 		receiver.selectedAudio, err = parseAudioParameters(unit)
 		if err != nil {
-			if receiver.talk != nil {
-				return talkFailure("invalid selected audio", err)
-			}
 			if !errors.Is(err, ErrUnsupportedAudioParameters) {
 				return atStage("LIVE response", err)
 			}
@@ -277,22 +193,8 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 			}
 			receiver.liveAttached = false
 		}
-		if receiver.talk != nil &&
-			(receiver.selectedAudio == nil ||
-				receiver.selectedAudio.sampleRate != receiver.talk.rate ||
-				receiver.selectedAudio.channels != receiver.talk.channels) {
-			return talkFailure(
-				"ADTS format does not match selected audio channel",
-				ErrTalkback,
-			)
-		}
 		if receiver.selectedAudio != nil && !receiver.audioDirection {
-			if receiver.talk != nil {
-				err = sendTalkDirection(receiver.ctx, receiver.writer)
-			} else {
-				err = sendAudioDirection(receiver.ctx, receiver.writer)
-			}
-			if err != nil {
+			if err := sendAudioDirection(receiver.ctx, receiver.writer); err != nil {
 				return atStage("audio direction", err)
 			}
 			receiver.audioDirection = true
@@ -503,21 +405,6 @@ func (receiver *liveReceiver) startTalkbackIfReady() {
 		receiver.live.attachIfAbsent(receiver.ctx, receiver.writer, receiver.selectedAudio)
 		receiver.liveAttached = true
 	}
-	if receiver.talk == nil || receiver.talkStarted || !receiver.audioDirection {
-		return
-	}
-	receiver.talkStarted = true
-	receiver.talkDone = make(chan error, 1)
-	go func(done chan<- error) {
-		err := receiver.talk.send(receiver.ctx, receiver.writer)
-		if err == nil {
-			slog.Info("Netvue talkback audio sent")
-		}
-		done <- err
-		if err != nil {
-			_ = receiver.conn.Close()
-		}
-	}(receiver.talkDone)
 }
 
 func (receiver *liveReceiver) disableAudio(err error) {

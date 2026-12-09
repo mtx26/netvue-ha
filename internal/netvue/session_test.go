@@ -29,7 +29,7 @@ func TestSessionDiscoveryCallbackReceivesMetadataBeforeAuthentication(t *testing
 	t.Cleanup(cancel)
 	var discovered DiscoveryResult
 	err := runSessionWithCachedCamera(
-		ctx, "127.0.0.1", camera.Host(), RTSPOutput{Server: server, Path: "/metadata"}, 0, nil, nil,
+		ctx, "127.0.0.1", camera.Host(), RTSPOutput{Server: server, Path: "/metadata"}, 0, nil,
 		func(result DiscoveryResult) { discovered = result }, nil, nil, QualityAuto, false,
 	)
 	if !errors.Is(err, ErrAuthenticationRejected) {

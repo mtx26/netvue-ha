@@ -27,7 +27,7 @@ func TestRunCommandSanitizesSessionErrors(t *testing.T) {
 	code := runCommand(context.Background(), []string{
 		"test", "--source", "192.0.2.10", "--camera", "192.0.2.20",
 		"--rtsp", "rtsp://127.0.0.1:8554/test", "--duration", "1s",
-	}, runTest, nil, nil, nil)
+	}, runTest, nil, nil)
 	if code != 1 || !strings.Contains(logs.String(), "Invalid Netvue protocol data") ||
 		strings.Contains(logs.String(), "secret payload") {
 		t.Fatalf("exit = %d, log = %q", code, logs.String())
@@ -59,7 +59,7 @@ func TestRunCommandUsesBoundedSessionForTest(t *testing.T) {
 		"--camera", "192.0.2.20",
 		"--rtsp", "rtsp://127.0.0.1:8554/test",
 		"--duration", "15s",
-	}, runTest, runContinuous, runManager, nil)
+	}, runTest, runContinuous, runManager)
 	if code != 0 || !called {
 		t.Fatalf("runCommand() = %d, test runner called = %v", code, called)
 	}
@@ -89,7 +89,7 @@ func TestRunCommandUsesContinuousSupervisorForRun(t *testing.T) {
 		"--source", "192.0.2.10",
 		"--camera", "192.0.2.20",
 		"--rtsp", "rtsp://127.0.0.1:8554/test",
-	}, runTest, runContinuous, runManager, nil)
+	}, runTest, runContinuous, runManager)
 	if code != 0 || !called {
 		t.Fatalf("runCommand() = %d, continuous runner called = %v", code, called)
 	}
@@ -151,7 +151,7 @@ func TestRunCommandRejectsInvalidConfigurationBeforeStarting(t *testing.T) {
 	}
 
 	code := runCommand(context.Background(), []string{"run", "--source", "192.0.2.10"},
-		runTest, runContinuous, runManager, nil)
+		runTest, runContinuous, runManager)
 	if code != 2 || called {
 		t.Fatalf("runCommand() = %d, runner called = %v", code, called)
 	}
@@ -179,7 +179,7 @@ func TestRunCommandTreatsCanceledContextAsNormalStop(t *testing.T) {
 		"--source", "192.0.2.10",
 		"--camera", "192.0.2.20",
 		"--rtsp", "rtsp://127.0.0.1:8554/test",
-	}, runTest, runContinuous, runManager, nil)
+	}, runTest, runContinuous, runManager)
 	if code != 0 || called {
 		t.Fatalf("runCommand() = %d, runner called = %v", code, called)
 	}
@@ -200,7 +200,7 @@ func TestRunCommandTreatsRunnerCancellationAsNormalStop(t *testing.T) {
 		"--camera", "192.0.2.20",
 		"--rtsp", "rtsp://127.0.0.1:8554/test",
 		"--duration", "1s",
-	}, runTest, nil, nil, nil)
+	}, runTest, nil, nil)
 	if code != 0 || !called {
 		t.Fatalf("runCommand() = %d, test runner called = %v", code, called)
 	}
@@ -224,7 +224,7 @@ func TestRunCommandReportsShutdownErrorAfterContextCancellation(t *testing.T) {
 	}
 
 	code := runCommand(ctx, []string{"serve", "--source", "192.168.10.10"},
-		runTest, runContinuous, runManager, nil)
+		runTest, runContinuous, runManager)
 	if code != 1 || !called {
 		t.Fatalf("runCommand() = %d, manager runner called = %v", code, called)
 	}
@@ -249,7 +249,7 @@ func TestRunCommandUsesManagerForServe(t *testing.T) {
 	}
 
 	code := runCommand(context.Background(), []string{"serve", "--source", "192.168.10.10"},
-		runTest, runContinuous, runManager, nil)
+		runTest, runContinuous, runManager)
 	if code != 0 || !called {
 		t.Fatalf("runCommand() = %d, manager runner called = %v", code, called)
 	}
@@ -285,15 +285,15 @@ func TestHealthcheckFollowsTheBridgeStatus(t *testing.T) {
 	t.Cleanup(func() { healthURL = previous })
 	unused := func(context.Context, string, string) error { t.Fatal("manager started"); return nil }
 
-	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 0 {
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused); code != 0 {
 		t.Fatalf("healthy bridge exit code = %d", code)
 	}
 	status = http.StatusServiceUnavailable
-	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 1 {
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused); code != 1 {
 		t.Fatalf("unhealthy bridge exit code = %d", code)
 	}
 	server.Close()
-	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 1 {
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused); code != 1 {
 		t.Fatalf("unreachable bridge exit code = %d", code)
 	}
 }

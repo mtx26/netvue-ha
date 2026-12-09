@@ -50,7 +50,7 @@ func TestLiveTalkOnReceivingSession(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, 3*time.Second, true, nil, controller)
+		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, 3*time.Second, true, controller)
 	}()
 	if _, err := controller.Open(ctx); !errors.Is(err, ErrTalkUnavailable) {
 		t.Fatalf("unready Open: %v", err)
@@ -157,7 +157,7 @@ func TestLiveTalkDirectionRejectionDoesNotStopVideo(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, time.Second, true, nil, controller)
+		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, time.Second, true, controller)
 	}()
 	ack := mustEncodeCommand(t, []map[string]any{{"A": 3, "V": 1, "C": 0, "P": [][]any{{1, 1, 2, []any{8000, 1, 1}}}}})
 	if err := writeFull(server, ack); err != nil {
@@ -193,7 +193,7 @@ func TestLiveTalkDirectionRejectionClosesOpenStreamAndPreservesReceive(t *testin
 	done := make(chan error, 1)
 	go func() {
 		done <- receiveLiveWithTalkController(
-			ctx, client, publisher, time.Second, time.Second, true, nil, controller,
+			ctx, client, publisher, time.Second, time.Second, true, controller,
 		)
 	}()
 
@@ -283,7 +283,7 @@ func TestLiveTalkExplicitRejectionSignalsStreamAndPreservesCameraAudioAndVideo(t
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveLiveWithTalkController(ctx, client, publisher, time.Second, time.Second, true, nil, controller)
+		done <- receiveLiveWithTalkController(ctx, client, publisher, time.Second, time.Second, true, controller)
 	}()
 	ack := mustEncodeCommand(t, []map[string]any{{"A": 3, "V": 1, "C": 0, "P": [][]any{{1, 1, 2, []any{8000, 1, 1}}}}})
 	if err := writeFull(server, ack); err != nil {
@@ -396,7 +396,7 @@ func TestLiveTalkChangedSelectionRestoresDirection(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, time.Second, true, nil, controller)
+		done <- receiveLiveWithTalkController(ctx, client, &audioTestPublisher{}, time.Second, time.Second, true, controller)
 	}()
 	selection := func(rate int) []byte {
 		return mustEncodeCommand(t, []map[string]any{{"A": 3, "V": 1, "C": 0, "P": [][]any{{1, 1, 2, []any{rate, 1, 1}}}}})

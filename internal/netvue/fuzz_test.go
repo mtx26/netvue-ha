@@ -1,9 +1,7 @@
 package netvue
 
 import (
-	"bytes"
 	"testing"
-	"time"
 )
 
 func FuzzParseAudioFrame(f *testing.F) {
@@ -61,7 +59,7 @@ func FuzzParseAudioParameters(f *testing.F) {
 	})
 }
 
-func FuzzReadTalkAudio(f *testing.F) {
+func FuzzParseADTSFrame(f *testing.F) {
 	frame := testADTS(11, 1, 42)
 	f.Add(frame)
 	f.Add(append(append([]byte{}, frame...), frame...))
@@ -70,20 +68,12 @@ func FuzzReadTalkAudio(f *testing.F) {
 	f.Add([]byte{0xff, 0xf1})
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		audio, err := readTalkAudio(bytes.NewReader(data))
+		rate, channels, err := parseADTSFrame(data)
 		if err != nil {
 			return
 		}
-		if len(audio.frames) == 0 || audio.rate < 8000 || audio.rate > 48000 ||
-			audio.channels < 1 || audio.channels > 2 || audio.duration() > maxTalkDuration {
-			t.Fatalf("accepted invalid audio: frames=%d rate=%d channels=%d", len(audio.frames), audio.rate, audio.channels)
-		}
-		// Accepted frames must exactly tile the input: no dropped or invented bytes.
-		if !bytes.Equal(bytes.Join(audio.frames, nil), data) {
-			t.Fatal("ADTS frames do not reproduce the input")
-		}
-		if audio.duration() <= time.Duration(0) {
-			t.Fatal("non-positive audio duration")
+		if rate < 8000 || rate > 48000 || channels < 1 || channels > 2 {
+			t.Fatalf("accepted invalid audio: rate=%d channels=%d", rate, channels)
 		}
 	})
 }
