@@ -89,6 +89,22 @@ func (fake *fakeTalk) waitEnd(t *testing.T, speech int) {
 	}
 }
 
+// waitIdle waits for the worker to release the speaker: the sink closes just before.
+func waitIdle(t *testing.T, talk *backchannelTalk) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		talk.mu.Lock()
+		idle := talk.speaker == nil
+		talk.mu.Unlock()
+		if idle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the speaker was not released")
+		}
+	}
+}
+
 type fakeTalkSink struct {
 	fake   *fakeTalk
 	speech int
@@ -116,6 +132,7 @@ func TestBackchannelTalkOpensOnFirstPacketAndClosesAfterSilence(t *testing.T) {
 		t.Fatalf("opens = %d, speeches = %v; want one speech with the three packets", opens, speeches)
 	}
 	// After the pause, the next packet opens a new speech.
+	waitIdle(t, talk)
 	talk.deliver("speaker", opusPacket(10))
 	fake.waitEnd(t, 2)
 	if opens, speeches := fake.state(); opens != 2 || !slices.Equal(speeches[1], []uint16{10}) {
@@ -131,6 +148,7 @@ func TestBackchannelTalkHasOneSpeakerAtATime(t *testing.T) {
 	talk.deliver("first", opusPacket(2))
 	talk.deliver("second", opusPacket(101))
 	fake.waitEnd(t, 1)
+	waitIdle(t, talk)
 	talk.deliver("second", opusPacket(102))
 	fake.waitEnd(t, 2)
 	if opens, speeches := fake.state(); opens != 2 ||
