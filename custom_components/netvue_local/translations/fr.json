@@ -150,5 +150,19 @@
       "title": "Clé TURN non reprise",
       "description": "Le pont utilisait une clé TURN Cloudflare que Home Assistant n'a pas pu reprendre : la vue à distance par TURN est coupée. Saisissez l'identifiant de clé et le jeton d'API dans **Paramètres > Appareils et services > Netvue Local > Netvue Bridge > Reconfigurer**."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Alertes sur les téléphones",
+        "description": "Téléphones qui reçoivent une notification, avec la photo, à chaque alerte Frigate d'une caméra Netvue. Ce sont les téléphones qui ont l'application Home Assistant.",
+        "data": {
+          "alert_phones": "Téléphones"
+        },
+        "data_description": {
+          "alert_phones": "Laisser vide pour n'envoyer aucune notification."
+        }
+      }
+    }
   }
 }

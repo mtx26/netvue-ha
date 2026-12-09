@@ -31,6 +31,11 @@ class FrigateError(Exception):
     """Frigate refused or answered unexpectedly."""
 
 
+def frigate_name(camera: ConfigSubentry) -> str:
+    """Name a camera gets when offered to Frigate: `Entrée` → `entree`."""
+    return slugify(camera.title) or stream_name_for_host(camera.data[CONF_HOST])
+
+
 def frigate_camera(title: str, name: str, stream_url: str) -> dict:
     # Detection on the bridge's SD sub-stream (640×360), recording of the HD stream.
     # shortcut: assumes the sub-stream is on (NETVUE_SUB_STREAM unset), edit the
@@ -95,7 +100,7 @@ async def async_add_to_frigate(
         return
     stream_name = stream_name_for_host(camera.data[CONF_HOST])
     stream_url = stream_url_from_name(stream_name)
-    name = slugify(camera.title) or stream_name
+    name = frigate_name(camera)
     session = async_get_clientsession(hass)
     created = False
 

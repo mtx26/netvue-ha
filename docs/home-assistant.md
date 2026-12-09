@@ -166,9 +166,10 @@ pont sont gardés tels quels : les relire avant de partager le fichier.
 
 ## Ce que l'intégration ne fait pas
 
-Ni détection d'objets, ni enregistrement, ni relecture, ni notifications
-d'événements : c'est le rôle de [Frigate](./frigate.md), à qui chaque caméra
-est proposée automatiquement.
+Ni détection d'objets, ni enregistrement, ni relecture : c'est le rôle de
+[Frigate](./frigate.md), à qui chaque caméra est proposée automatiquement.
+Netvue Local envoie seulement les alertes de Frigate sur les téléphones
+choisis (voir [Alertes sur les téléphones](./frigate.md#alertes-sur-les-téléphones)).
 
 ## Voir aussi
 

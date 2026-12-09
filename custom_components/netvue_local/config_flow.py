@@ -6,15 +6,17 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.config_entries import (
-    ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, SubentryFlowResult,
+    ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow,
+    SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
-    SelectSelector, SelectSelectorConfig, SelectSelectorMode,
+    SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
     TextSelector, TextSelectorConfig, TextSelectorType,
 )
 
+from .alerts import CONF_ALERT_PHONES, available_phones
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
 from .const import (
     BRIDGE_TITLE, CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA,
@@ -69,6 +71,11 @@ class NetvueConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, type[ConfigSubentryFlow]]:
         return {SUBENTRY_CAMERA: CameraSubentryFlow}
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return AlertsOptionsFlow()
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors = {}
         if user_input is not None:
@@ -106,6 +113,26 @@ class NetvueConfigFlow(ConfigFlow, domain=DOMAIN):
                 _TURN_SCHEMA, {CONF_TURN_KEY_ID: key_id}),
             description_placeholders={
                 "token": "✓" if entry.data.get(CONF_TURN_API_TOKEN) else "—"},
+        )
+
+
+class AlertsOptionsFlow(OptionsFlow):
+    """Phones that receive the Frigate alerts of the Netvue cameras."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        chosen = self.config_entry.options.get(CONF_ALERT_PHONES, [])
+        # A chosen phone since removed stays listed, so it can be unticked.
+        phones = {service: service for service in chosen} | available_phones(self.hass)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema({
+                vol.Optional(CONF_ALERT_PHONES): SelectSelector(SelectSelectorConfig(
+                    options=[SelectOptionDict(value=service, label=name)
+                             for service, name in phones.items()],
+                    multiple=True, mode=SelectSelectorMode.LIST)),
+            }), {CONF_ALERT_PHONES: chosen}),
         )
 
 

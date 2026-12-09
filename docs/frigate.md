@@ -9,8 +9,9 @@ Netvue Local ne fait rien de cela lui-même.
 La stack lance Frigate sur le même nœud, en réseau host. Il lit les flux du
 pont — le sous-flux 360p `_sd` pour la détection, le flux 1080p pour
 l'enregistrement — sans créer de session caméra supplémentaire. Zones, objets
-suivis, relecture, clips, exports et notifications se règlent dans Frigate et
-dans les automatisations Home Assistant.
+suivis, relecture, clips et exports se règlent dans Frigate ; Netvue Local
+peut envoyer les alertes sur les téléphones (voir
+[Alertes sur les téléphones](#alertes-sur-les-téléphones)).
 
 ## Configuration de départ
 
@@ -74,6 +75,25 @@ Règles :
 
 Pour des caméras déjà présentes dans HA avant l'installation de Frigate,
 recharger Netvue Local.
+
+## Alertes sur les téléphones
+
+Netvue Local peut envoyer chaque alerte Frigate d'une caméra Netvue aux
+téléphones qui ont l'application Home Assistant : **Paramètres > Appareils et
+services > Netvue Local > Configurer**, puis cocher les téléphones. Sans
+téléphone coché, rien n'est envoyé ; le choix s'applique sans redémarrage.
+
+La notification porte le nom de la caméra, les objets détectés (en anglais,
+comme dans Frigate) et la capture de l'alerte, servie par l'intégration
+Frigate. Seules les nouvelles alertes sont envoyées, pas les détections.
+
+Prérequis et limites :
+
+- l'intégration MQTT de HA, sur le broker où Frigate publie, avec le préfixe
+  de sujets par défaut `frigate` ;
+- la caméra doit garder dans Frigate le nom que Netvue Local lui donne
+  (`Entrée` → `entree`) ;
+- toucher la notification ouvre l'application, pas une page précise.
 
 ## Mesures et limites
 

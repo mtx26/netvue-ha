@@ -150,5 +150,19 @@
       "title": "TURN key not migrated",
       "description": "The bridge used a Cloudflare TURN key that Home Assistant could not take over, so remote viewing through TURN is off. Enter the key ID and API token in **Settings > Devices & services > Netvue Local > Netvue Bridge > Reconfigure**."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Alerts on phones",
+        "description": "Phones that get a notification, with the snapshot, for each Frigate alert of a Netvue camera. Phones are those with the Home Assistant Companion app.",
+        "data": {
+          "alert_phones": "Phones"
+        },
+        "data_description": {
+          "alert_phones": "Leave empty to send no notification."
+        }
+      }
+    }
   }
 }

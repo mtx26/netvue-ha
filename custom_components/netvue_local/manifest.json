@@ -2,7 +2,8 @@
   "domain": "netvue_local",
   "name": "Netvue Local",
   "after_dependencies": [
-    "go2rtc"
+    "go2rtc",
+    "mqtt"
   ],
   "codeowners": [
     "@mtx26"
