@@ -5,4 +5,6 @@ homeassistant==2026.11.2
 PyTurboJPEG==1.8.3
 av==19.0.0
 numpy==2.3.2
+# Required by HA's mqtt component, which the Frigate alerts import.
+paho-mqtt==2.1.0
 pytest==9.2.0
