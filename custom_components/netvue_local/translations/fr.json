@@ -83,9 +83,6 @@
   },
   "entity": {
     "binary_sensor": {
-      "rtsp_available": {
-        "name": "Flux RTSP H.264 disponible"
-      },
       "camera_unavailable": {
         "name": "Caméra indisponible"
       },

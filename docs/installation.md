@@ -71,8 +71,8 @@ ne sont pas encore configurées ; on peut aussi taper l'IPv4 privée d'une
 caméra. Donner un nom (par exemple « Entrée ») et valider : la session démarre
 aussitôt.
 
-Vérifier ensuite l'image de l'entité caméra, le capteur **Flux RTSP H.264
-disponible** et le **Diagnostic caméra** (voir
+Vérifier ensuite l'image de l'entité caméra, le capteur **Caméra indisponible**
+(`off`) et le **Diagnostic caméra** (voir
 [Utilisation dans Home Assistant](./home-assistant.md)).
 
 ## Mettre à jour

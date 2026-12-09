@@ -1,18 +1,19 @@
-"""One-shot merge of the per-camera entries of versions before 0.6.
+"""One-shot merge of the per-camera entries of versions before 0.6, and removal
+of retired entities.
 
 Each old entry becomes a camera subentry of a single bridge entry, under the
 old entry id: unique ids, devices, entity ids and history are kept. The first
 enabled old entry becomes the bridge entry; disabled cameras are merged as
 active ones. TURN comes from the old settings store; a TURN key the bridge got
 from its environment cannot be read back, so a repair issue asks for it.
-Remove this module once no installation runs a version before 0.6.
+Remove the merge once no installation runs a version before 0.6.
 """
 
 import logging
 from types import MappingProxyType
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
     device_registry as dr, entity_registry as er, issue_registry as ir,
 )
@@ -32,6 +33,9 @@ _SETTINGS_STORE = f"{DOMAIN}.settings"
 # Entity unique id suffixes of 0.5, camera included; others are retired features.
 _ENTITY_SUFFIXES = ("", "_rtsp", "_unavailable", "_session", "_diagnostic",
                     "_frame_rate", "_bitrate", "_resolution", "_restart")
+# Entity unique id suffixes retired since 0.6, removed when the entry is set up:
+# "RTSP H.264 stream available", the inverse of "Camera unavailable".
+_RETIRED_SUFFIXES = ("_rtsp",)
 
 
 async def async_merge_camera_entries(hass: HomeAssistant) -> None:
@@ -98,6 +102,14 @@ async def async_merge_camera_entries(hass: HomeAssistant) -> None:
     for entry in old[1:]:
         await hass.config_entries.async_remove(entry.entry_id)
     await store.async_remove()
+
+
+@callback
+def async_remove_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    entities = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(entities, entry.entry_id):
+        if item.unique_id.removeprefix(item.config_subentry_id or "") in _RETIRED_SUFFIXES:
+            entities.async_remove(item.entity_id)
 
 
 def _enabled(bridge: ConfigEntry, disabled_by, disabler):

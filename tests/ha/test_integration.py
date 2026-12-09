@@ -31,8 +31,7 @@ SERVER = {"urls": ["turns:turn.cloudflare.com:443?transport=tcp"],
 TURN = {"enabled": True, "key_id": "synthetic-key", "api_token": "synthetic-secret",
         "token_configured": True}
 TURN_OFF = {"enabled": False, "key_id": "", "api_token": "", "token_configured": False}
-ENTITY_SUFFIXES = [("binary_sensor", "_detection"), ("binary_sensor", "_rtsp"),
-                   ("binary_sensor", "_unavailable"),
+ENTITY_SUFFIXES = [("binary_sensor", "_detection"), ("binary_sensor", "_unavailable"),
                    ("button", "_restart"), ("camera", ""),
                    ("sensor", "_bitrate"), ("sensor", "_diagnostic"), ("sensor", "_frame_rate"),
                    ("sensor", "_resolution"), ("sensor", "_session")]
@@ -243,7 +242,6 @@ class EntityTests(HassTestCase):
         self.assertEqual([(d.name, d.manufacturer) for d in devices], [("Salon", "Netvue")])
         self.assertEqual((devices[0].config_entry_id, devices[0].config_subentry_id),
                          (cam.entry.entry_id, cam.id))
-        self.assertEqual(self.state(cam, "binary_sensor", "rtsp").state, "on")
         self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
         self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "healthy")
@@ -252,6 +250,29 @@ class EntityTests(HassTestCase):
         entity = camera.get_camera_from_entity_id(self.hass, self.entity_id(cam, "camera"))
         self.assertEqual(await entity.stream_source(), f"rtsp://127.0.0.1:8554/{STREAM_NAME}")
         self.assertEqual(entity.stream_options["rtsp_transport"], "tcp")
+
+    async def test_the_diagnosis_does_not_record_its_attributes_of_every_poll(self):
+        cam = await self.create_entry()
+        self.bridge.cameras[HOST]["health"] = {
+            "state": "connected", "last_frame_at": "2026-12-09T10:00:00Z",
+            "reconnection_count": 1, "downtime_seconds": 2.5}
+        await self.refresh()
+        state = self.state(cam, "sensor", "diagnostic")
+        self.assertEqual(state.attributes["last_frame_at"], "2026-12-09T10:00:00Z")
+        unrecorded = state.state_info["unrecorded_attributes"]
+        self.assertTrue({"last_frame_at", "downtime_seconds"} <= unrecorded)
+        self.assertFalse({"connection_state", "reconnection_count", "last_error"} & unrecorded)
+
+    async def test_the_retired_rtsp_stream_sensor_is_removed(self):
+        cam = await self.create_entry()
+        entities = er.async_get(self.hass)
+        item = entities.async_get_or_create(
+            "binary_sensor", DOMAIN, f"{cam.id}_rtsp", config_entry=cam.entry,
+            config_subentry_id=cam.id)
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertIsNone(entities.async_get(item.entity_id))
+        self.assertIsNotNone(self.state(cam, "binary_sensor", "unavailable"))
 
     async def test_camera_image_and_badge(self):
         cam = await self.create_entry()
@@ -283,7 +304,6 @@ class EntityTests(HassTestCase):
         self.rtsp_available = False
         await self.refresh()
         self.assertEqual(self.state(cam, "camera").state, "unavailable")
-        self.assertEqual(self.state(cam, "binary_sensor", "rtsp").state, "off")
         self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "on")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "stream_unavailable")
         self.rtsp_available = True
@@ -319,7 +339,7 @@ class EntityTests(HassTestCase):
         self.assertEqual(self.state(cam, "sensor", "session").state, "unavailable")
         self.assertEqual(self.state(cam, "button", "restart").state, "unavailable")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "bridge_unavailable")
-        self.assertEqual(self.state(cam, "binary_sensor", "rtsp").state, "on")
+        self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
         self.assertNotEqual(self.state(cam, "camera").state, "unavailable")
         await self.bridge.start()
         await self.refresh()
@@ -412,7 +432,7 @@ class LifecycleTests(HassTestCase):
         self.assertEqual(cam.entry.state, ConfigEntryState.LOADED)
         self.assertEqual(self.entity_id(cam, "camera"), before)
         self.assertEqual(len(er.async_entries_for_config_entry(
-            er.async_get(self.hass), cam.entry.entry_id)), 10)
+            er.async_get(self.hass), cam.entry.entry_id)), 9)
         self.assertFalse([r for r in self.bridge.requests if "/cameras" in r[1]])
         self.assertTrue(await self.hass.config_entries.async_unload(cam.entry.entry_id))
         self.assertEqual(list(self.bridge.cameras), [HOST])
@@ -476,7 +496,9 @@ class MigrationTests(HassTestCase):
         for entry in (first, second, dropped):
             devices.async_get_or_create(config_entry_id=entry.entry_id,
                                         identifiers={(DOMAIN, entry.entry_id)}, name=entry.title)
-            for domain, suffix in ENTITY_SUFFIXES + [("switch", "_continuous_recording")]:
+            # Retired: the RTSP stream sensor and the continuous recording of 0.4.
+            for domain, suffix in ENTITY_SUFFIXES + [("binary_sensor", "_rtsp"),
+                                                     ("switch", "_continuous_recording")]:
                 item = entities.async_get_or_create(
                     domain, DOMAIN, f"{entry.entry_id}{suffix}", config_entry=entry,
                     suggested_object_id=f"{entry.title}{suffix}")
@@ -500,7 +522,7 @@ class MigrationTests(HassTestCase):
         for entity_id, (entry, suffix) in expected.items():
             with self.subTest(entity_id):
                 item = entities.async_get(entity_id)
-                if entry is dropped or suffix == "_continuous_recording":
+                if entry is dropped or suffix in ("_rtsp", "_continuous_recording"):
                     self.assertIsNone(item)
                 else:
                     self.assertEqual((item.config_entry_id, item.config_subentry_id),

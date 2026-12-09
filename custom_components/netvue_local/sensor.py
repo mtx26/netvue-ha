@@ -76,6 +76,8 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_options = _DIAGNOSTIC_OPTIONS
+    # Change at every poll: recording them would store a state every 30 s.
+    _unrecorded_attributes = frozenset({"last_frame_at", "downtime_seconds"})
 
     @property
     def available(self) -> bool:

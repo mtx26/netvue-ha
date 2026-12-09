@@ -83,9 +83,6 @@
   },
   "entity": {
     "binary_sensor": {
-      "rtsp_available": {
-        "name": "RTSP H.264 stream available"
-      },
       "camera_unavailable": {
         "name": "Camera unavailable"
       },

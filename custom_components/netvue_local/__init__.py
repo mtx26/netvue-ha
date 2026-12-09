@@ -18,7 +18,9 @@ from .bridge_api import BridgeError, async_delete_camera
 from .const import CONF_HOST, CONF_TURN_API_TOKEN, DOMAIN
 from .coordinator import NetvueCoordinator, async_apply_turn, entry_settings
 from .frigate import async_add_to_frigate
-from .migration import ISSUE_TURN_NOT_MIGRATED, async_merge_camera_entries
+from .migration import (
+    ISSUE_TURN_NOT_MIGRATED, async_merge_camera_entries, async_remove_retired_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ) from exc
     if entry.data.get(CONF_TURN_API_TOKEN):
         ir.async_delete_issue(hass, DOMAIN, ISSUE_TURN_NOT_MIGRATED)
+    async_remove_retired_entities(hass, entry)
     coordinator = entry.runtime_data = NetvueCoordinator(hass, entry)
     # Registered first: a camera added during setup still reloads the entry.
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))

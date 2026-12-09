@@ -235,7 +235,7 @@ async def main():
             def entity_id(domain):
                 suffix = {
                     "sensor": "session",
-                    "binary_sensor": "rtsp",
+                    "binary_sensor": "unavailable",
                     "button": "restart",
                 }.get(domain)
                 entities = [item.entity_id for item in er.async_entries_for_config_entry(
@@ -248,7 +248,7 @@ async def main():
 
             session_sensor = entity_id("sensor")
             restart = entity_id("button")
-            stream_sensor = entity_id("binary_sensor")
+            unavailable_sensor = entity_id("binary_sensor")
             camera_entity = entity_id("camera")
 
             async def wait_state(entity, wanted):
@@ -272,7 +272,7 @@ async def main():
                 raise RuntimeError("A failed session was retried without an explicit request")
             await hass.services.async_call("button", "press", {"entity_id": restart}, blocking=True)
             await wait_state(session_sensor, "supervising")
-            await wait_state(stream_sensor, "on")
+            await wait_state(unavailable_sensor, "off")
             if await camera_login_count(camera_host) != 2:
                 raise RuntimeError("Explicit restart did not open exactly one new session")
             entity = camera.get_camera_from_entity_id(hass, camera_entity)

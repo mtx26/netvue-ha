@@ -104,7 +104,7 @@ sessions). Le pont réessaie toutes les minutes ; la cause est dans l'attribut
 
 - go2rtc doit être actif dans HA (`default_config:` ou section `go2rtc:`) ;
   sinon HA ne propose que HLS.
-- Vérifier **Flux RTSP H.264 disponible**.
+- Vérifier que **Caméra indisponible** est à `off`.
 
 ### Pas de bouton micro, ou le micro ne marche pas
 

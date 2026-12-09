@@ -1,4 +1,4 @@
-"""RTSP publisher availability, not camera connection status."""
+"""Problems of a camera: its stream, or the sub-stream Frigate detects on, is unavailable."""
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -16,18 +16,9 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     for subentry_id in coordinator.cameras:
         async_add_entities([
-            NetvueStreamSensor(coordinator, subentry_id, "rtsp"),
             NetvueCameraUnavailableSensor(coordinator, subentry_id, "unavailable"),
             NetvueDetectionUnavailableSensor(coordinator, subentry_id, "detection"),
         ], config_subentry_id=subentry_id)
-
-
-class NetvueStreamSensor(NetvueEntity, BinarySensorEntity):
-    _attr_translation_key = "rtsp_available"
-
-    @property
-    def is_on(self) -> bool | None:
-        return self.data.rtsp_available if self.data is not None else None
 
 
 class NetvueCameraUnavailableSensor(NetvueEntity, BinarySensorEntity):
