@@ -13,15 +13,20 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
-    SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
-    TextSelector, TextSelectorConfig, TextSelectorType,
+    NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectOptionDict, SelectSelector,
+    SelectSelectorConfig, SelectSelectorMode, TextSelector, TextSelectorConfig, TextSelectorType,
+    TimeSelector,
 )
 
-from .alerts import CONF_ALERT_PHONES, available_phones
+from .alerts import (
+    CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
+    CONF_ALERT_PHONES, CONF_ALERT_START, available_phones,
+)
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
 from .const import (
     BRIDGE_TITLE, CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA,
 )
+from .frigate import TRACKED_OBJECTS
 from .rtsp import validate_host
 from .turn import async_get_turn_credentials
 
@@ -118,25 +123,42 @@ class NetvueConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AlertsOptionsFlow(OptionsFlow):
-    """Phones that receive the Frigate alerts of the Netvue cameras."""
+    """Phones that receive the Frigate alerts of the Netvue cameras, and which alerts."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
-        chosen = self.config_entry.options.get(CONF_ALERT_PHONES, [])
+            if bool(user_input.get(CONF_ALERT_START)) == bool(user_input.get(CONF_ALERT_END)):
+                return self.async_create_entry(data=user_input)
+            errors[CONF_ALERT_END] = "alert_hours_incomplete"
+        values = self.config_entry.options if user_input is None else user_input
+        chosen = values.get(CONF_ALERT_PHONES, [])
         # A chosen phone since removed stays listed, so it can be unticked.
         phones = {service: service for service in chosen} | available_phones(self.hass)
         # Shown, not blocking: the phones apply once MQTT is set up.
-        errors = (None if self.hass.config_entries.async_loaded_entries(mqtt.DOMAIN)
-                  else {"base": "mqtt_required"})
+        if not self.hass.config_entries.async_loaded_entries(mqtt.DOMAIN):
+            errors["base"] = "mqtt_required"
         return self.async_show_form(
-            step_id="init", errors=errors,
+            step_id="init", errors=errors or None,
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
                 vol.Optional(CONF_ALERT_PHONES): SelectSelector(SelectSelectorConfig(
                     options=[SelectOptionDict(value=service, label=name)
                              for service, name in phones.items()],
                     multiple=True, mode=SelectSelectorMode.LIST)),
-            }), {CONF_ALERT_PHONES: chosen}),
+                vol.Optional(CONF_ALERT_CAMERAS): SelectSelector(SelectSelectorConfig(
+                    options=[SelectOptionDict(value=camera_id, label=camera.title)
+                             for camera_id, camera in self.config_entry.subentries.items()],
+                    multiple=True, mode=SelectSelectorMode.LIST)),
+                vol.Optional(CONF_ALERT_OBJECTS): SelectSelector(SelectSelectorConfig(
+                    # Others can be typed in, e.g. Frigate+'s "package".
+                    options=TRACKED_OBJECTS, multiple=True, custom_value=True,
+                    translation_key=CONF_ALERT_OBJECTS)),
+                vol.Optional(CONF_ALERT_START): TimeSelector(),
+                vol.Optional(CONF_ALERT_END): TimeSelector(),
+                vol.Optional(CONF_ALERT_DELAY): NumberSelector(NumberSelectorConfig(
+                    min=0, max=120, step=1, unit_of_measurement="min",
+                    mode=NumberSelectorMode.BOX)),
+            }), values),
         )
 
 

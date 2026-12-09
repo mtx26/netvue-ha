@@ -99,6 +99,7 @@ class FrigateTests(HassTestCase):
                         "output_args": {"record": "preset-record-generic-audio-copy"},
                     },
                     "detect": {"width": 640, "height": 360, "fps": 5},
+                    "objects": {"track": ["person", "car", "dog", "cat"]},
                     "friendly_name": "Entrée",
                 }}},
             }, {}),

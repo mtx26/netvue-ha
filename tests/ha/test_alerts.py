@@ -1,5 +1,6 @@
 """Frigate alerts of the Netvue cameras sent to the phones chosen on the bridge."""
 
+from datetime import datetime, time, timedelta
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -8,13 +9,14 @@ from homeassistant import config_entries
 from homeassistant.core import ServiceCall
 
 from custom_components.netvue_local import alerts
-from custom_components.netvue_local.alerts import alert_notification
+from custom_components.netvue_local.alerts import alert_notification, in_alert_hours
 from harness import HassTestCase
 
 
-def review(camera="garage", severity="alert", kind="new", before=None, **data):
+def review(camera="garage", severity="alert", kind="new", before=None, review_id="1733-abc",
+           **data):
     return json.dumps({"type": kind, "before": {"severity": before or severity}, "after": {
-        "id": "1733-abc", "camera": camera, "severity": severity,
+        "id": review_id, "camera": camera, "severity": severity,
         "data": {"objects": ["person"], "detections": ["1733.5-xyz"], **data},
     }})
 
@@ -55,13 +57,13 @@ class AlertsTests(HassTestCase):
         self.hass.services.async_register("notify", service, notify)
         return service
 
-    async def choose_phones(self, phones: list[str]) -> dict:
+    async def choose_phones(self, phones: list[str], **options) -> dict:
         flow = self.hass.config_entries.options
         result = await flow.async_init(self.bridge_entry.entry_id)
         self.assertEqual(result["step_id"], "init")
-        options = result["data_schema"].schema
-        selector = next(iter(options.values())).config
-        result = await flow.async_configure(result["flow_id"], {"alert_phones": phones})
+        selector = next(iter(result["data_schema"].schema.values())).config
+        result = await flow.async_configure(
+            result["flow_id"], {"alert_phones": phones, **options})
         self.assertEqual(result["type"], "create_entry")
         return selector
 
@@ -120,6 +122,41 @@ class AlertsTests(HassTestCase):
         self.assertTrue(selector["multiple"])
         self.assertEqual(self.bridge_entry.options, {"alert_phones": [mine]})
 
+    async def test_a_review_is_notified_once_and_a_camera_waits_the_delay(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_delay=5)
+        start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
+
+        with patch.object(alerts.dt_util, "utcnow", return_value=start):
+            await self.receive(review(review_id="1"))
+            await self.receive(review(review_id="1", kind="update"))
+            await self.receive(review(review_id="2"))
+        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=5)):
+            await self.receive(review(review_id="3"))
+
+        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "3"])
+
+    async def test_alerts_outside_the_hours_are_not_sent(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_start="22:00:00", alert_end="07:00:00")
+        for hour, review_id in ((12, "noon"), (23, "night")):
+            now = datetime(2026, 12, 9, hour, tzinfo=alerts.dt_util.get_default_time_zone())
+            with patch.object(alerts.dt_util, "now", return_value=now):
+                await self.receive(review(review_id=review_id))
+        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["night"])
+
+    async def test_the_options_need_both_hours_or_neither(self):
+        await self.setup_bridge()
+        flow = self.hass.config_entries.options
+        result = await flow.async_init(self.bridge_entry.entry_id)
+        result = await flow.async_configure(result["flow_id"], {"alert_start": "22:00:00"})
+        self.assertEqual(result["errors"]["alert_end"], "alert_hours_incomplete")
+        result = await flow.async_configure(
+            result["flow_id"], {"alert_start": "22:00:00", "alert_end": "07:00:00"})
+        self.assertEqual(result["type"], "create_entry")
+
     async def test_unloading_the_bridge_stops_listening(self):
         await self.create_entry(name="Garage")
         self.assertEqual(len(self.listeners), 1)
@@ -172,7 +209,6 @@ class AlertNotificationTests(HassTestCase):
         self.assertEqual(alert_notification(entry, promoted)["title"], "Entrée")
         for payload in (
             review("entree", severity="detection"),
-            review("entree", kind="update"),
             review("entree", severity="detection", kind="update", before="detection"),
             json.dumps({"type": "update", "after": {"camera": "entree", "severity": "alert"}}),
             review("entree", kind="end"),
@@ -184,6 +220,36 @@ class AlertNotificationTests(HassTestCase):
         ):
             with self.subTest(payload=payload):
                 self.assertIsNone(alert_notification(entry, payload))
+
+    async def test_chosen_cameras_and_objects_filter_the_reviews(self):
+        garage = await self.create_entry(name="Garage")
+        entry = garage.entry
+        jardin = await self.create_entry(host="192.168.10.3", name="Jardin")
+        self.hass.config_entries.async_update_entry(entry, options={
+            "alert_cameras": [jardin.id], "alert_objects": ["dog"]})
+        # A chosen object is sent even when Frigate only lists it as a detection.
+        dog = review("jardin", severity="detection", objects=["dog-verified"])
+        self.assertEqual(alert_notification(entry, dog)["message"], "dog")
+        for payload in (
+            review("jardin", objects=["person"]),
+            review("garage", objects=["dog"]),
+        ):
+            with self.subTest(payload=payload):
+                self.assertIsNone(alert_notification(entry, payload))
+
+    async def test_alert_hours_may_span_midnight(self):
+        night = {"alert_start": "22:00:00", "alert_end": "07:00:00"}
+        day = {"alert_start": "08:00:00", "alert_end": "18:30:00"}
+        for options, now, expected in (
+            ({}, time(3), True),
+            ({"alert_start": "08:00:00", "alert_end": "08:00:00"}, time(3), True),
+            (night, time(23), True), (night, time(3), True), (night, time(7), False),
+            (night, time(12), False),
+            (day, time(8), True), (day, time(18, 29), True), (day, time(18, 30), False),
+            (day, time(3), False),
+        ):
+            with self.subTest(options=options, now=now):
+                self.assertEqual(in_alert_hours(options, now), expected)
 
     async def test_an_alert_without_objects_or_detections_still_notifies(self):
         camera = await self.create_entry(name="Garage")

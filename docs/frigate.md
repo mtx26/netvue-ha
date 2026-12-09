@@ -144,9 +144,26 @@ s'applique sans redémarrage.
 
 La notification porte le nom de la caméra, les objets détectés (en anglais,
 comme dans Frigate) et la capture de l'alerte, servie par l'intégration
-Frigate. Sont envoyées les nouvelles alertes et les détections que Frigate
-promeut ensuite en alerte, une seule notification par alerte ; pas les
-simples détections.
+Frigate. Une revue Frigate n'est notifiée qu'une fois, la première fois
+qu'elle répond aux réglages ci-dessous.
+
+Les autres champs du même formulaire limitent les alertes envoyées, pour
+tous les téléphones cochés :
+
+| Champ | Effet | Vide |
+|---|---|---|
+| **Caméras** | Seules ces caméras envoient des alertes | Toutes les caméras |
+| **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte |
+| **De** / **À** | Alertes seulement dans cette plage, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
+| **Délai entre deux alertes** | Minutes sans nouvelle notification d'une caméra après un envoi | `0`, sans délai |
+
+Un objet n'est vu que si Frigate le suit (`objects.track`). Les caméras que
+Netvue Local ajoute à Frigate suivent `person`, `car`, `dog` et `cat` ; pour
+une caméra ajoutée avant, ou un autre objet, l'ajouter dans l'éditeur de
+configuration de Frigate. Le modèle de détection gratuit de Frigate ne connaît
+pas les colis ni les livreurs : il faut un modèle
+[Frigate+](https://frigate.video/plus/) (`package`, `amazon`, `ups`,
+`fedex`, `dhl`…), puis saisir le nom de l'objet dans **Objets**.
 
 Une caméra est reconnue par son nom dans Frigate : celui que Netvue Local lui
 a donné, ou celui sous lequel il l'a trouvée en lisant le flux du pont (pour

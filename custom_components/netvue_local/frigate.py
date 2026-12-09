@@ -41,6 +41,10 @@ def frigate_name(camera: ConfigSubentry) -> str:
             or stream_name_for_host(camera.data[CONF_HOST]))
 
 
+# Objects Frigate tracks on the cameras it gets, offered for the phone alerts.
+TRACKED_OBJECTS = ["person", "car", "dog", "cat"]
+
+
 def frigate_camera(title: str, name: str, stream_url: str) -> dict:
     # Detection on the bridge's SD sub-stream (640×360), recording of the HD stream.
     # shortcut: assumes the sub-stream is on (NETVUE_SUB_STREAM unset), edit the
@@ -55,6 +59,7 @@ def frigate_camera(title: str, name: str, stream_url: str) -> dict:
             "output_args": {"record": "preset-record-generic-audio-copy"},
         },
         "detect": {"width": 640, "height": 360, "fps": 5},
+        "objects": {"track": TRACKED_OBJECTS},
     }
     if title != name:
         camera["friendly_name"] = title
