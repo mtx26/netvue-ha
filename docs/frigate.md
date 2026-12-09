@@ -38,12 +38,68 @@ interroger le port 5005, sans quoi Swarm l'arrêterait toutes les cinq minutes.
 
 1. Ouvrir `https://<nœud>:8971`. Le mot de passe de l'utilisateur `admin`
    figure dans les journaux du service `frigate` au premier démarrage.
-2. Activer MQTT vers le broker existant, par exemple
-   `mqtt: {enabled: true, host: 127.0.0.1, user: …, password: …}`.
+2. Brancher MQTT : étapes 1 à 3 de [MQTT](#mqtt).
 3. Installer l'intégration **Frigate** par HACS avec l'URL
    `http://127.0.0.1:5005` (port interne ; HA partage le réseau host). Elle
    crée les entités caméra, les capteurs d'objets et les événements.
-4. Régler zones, objets suivis et notifications dans Frigate et HA.
+4. Régler zones, objets suivis et notifications dans Frigate et HA ; pour les
+   alertes sur les téléphones, étape 4 de [MQTT](#mqtt).
+
+## MQTT
+
+Frigate publie ses événements sur MQTT ; l'intégration Frigate et les alertes
+de Netvue Local les reçoivent par l'intégration MQTT de HA. La stack ne
+fournit **pas** de broker et sa configuration de départ désactive MQTT. Avec
+un broker déjà en place, passer à l'étape 2.
+
+1. **Broker** : dans Portainer, déployer une seconde stack, par exemple
+   `mosquitto` (port local `1883` libre sur le nœud) :
+
+   ```yaml
+   version: "3.8"
+   services:
+     mosquitto:
+       image: eclipse-mosquitto:2
+       networks: [host]
+       # Boucle locale seulement : HA et Frigate tournent sur ce nœud.
+       command:
+         - sh
+         - -ec
+         - |
+           printf 'listener 1883 127.0.0.1\nallow_anonymous true\n' > /tmp/mosquitto.conf
+           exec mosquitto -c /tmp/mosquitto.conf
+       deploy:
+         placement:
+           constraints:
+             - node.hostname == <NETVUE_NODE>
+   networks:
+     host:
+       external: true
+       name: host
+   ```
+
+   Remplacer `<NETVUE_NODE>` par le nœud de la stack Netvue. Sans
+   identifiants, comme l'API interne de Frigate (`127.0.0.1:5005`) : le
+   broker n'est pas joignable depuis le LAN.
+2. **Frigate** : dans son éditeur de configuration, remplacer
+   `mqtt: enabled: false` par le bloc ci-dessous, puis enregistrer et
+   redémarrer. Garder le port `1883` et le préfixe `frigate` par défaut.
+
+   ```yaml
+   mqtt:
+     enabled: true
+     host: 127.0.0.1
+   ```
+
+   Un broker protégé demande `user:` et
+   `password: "{FRIGATE_MQTT_PASSWORD}"` ; Frigate lit cette valeur dans le
+   secret Docker `FRIGATE_MQTT_PASSWORD`, à ajouter au service `frigate`.
+3. **Home Assistant** : **Paramètres > Appareils et services > Ajouter une
+   intégration > MQTT**, broker `127.0.0.1`, port `1883`, sans identifiants
+   (ou ceux du broker).
+4. **Alertes** : une fois l'intégration Frigate installée, choisir les
+   téléphones dans les options de Netvue Local (voir
+   [Alertes sur les téléphones](#alertes-sur-les-téléphones)).
 
 ## Ajout automatique des caméras
 
@@ -82,8 +138,9 @@ recharger Netvue Local.
 
 Netvue Local peut envoyer chaque alerte Frigate d'une caméra Netvue aux
 téléphones qui ont l'application Home Assistant : **Paramètres > Appareils et
-services > Netvue Local > Configurer**, puis cocher les téléphones. Sans
-téléphone coché, rien n'est envoyé ; le choix s'applique sans redémarrage.
+services > Netvue Local > Configurer** (« Alertes sur les téléphones »), puis
+cocher les **Téléphones**. Sans téléphone coché, rien n'est envoyé ; le choix
+s'applique sans redémarrage.
 
 La notification porte le nom de la caméra, les objets détectés (en anglais,
 comme dans Frigate) et la capture de l'alerte, servie par l'intégration
@@ -101,9 +158,10 @@ nom tiré de celui de HA (`Entrée` → `entree`).
 Prérequis et limites :
 
 - l'intégration MQTT de HA, sur le broker où Frigate publie, avec le préfixe
-  de sujets par défaut `frigate`. Sans elle, le formulaire **Configurer**
-  l'indique, et le journal HA avertit au chargement si des téléphones sont
-  cochés ; recharger Netvue Local après avoir installé MQTT ;
+  de sujets par défaut `frigate` (voir [MQTT](#mqtt)). Sans elle, le
+  formulaire **Configurer** l'indique, et le journal HA avertit au chargement
+  si des téléphones sont cochés ; recharger Netvue Local après avoir
+  installé MQTT ;
 - une caméra renommée dans Frigate après coup ne reçoit plus d'alertes ;
 - toucher la notification ouvre l'application, pas une page précise.
 

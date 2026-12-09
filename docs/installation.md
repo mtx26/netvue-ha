@@ -75,6 +75,12 @@ Vérifier ensuite l'image de l'entité caméra, le capteur **Caméra indisponibl
 (`off`) et le **Diagnostic caméra** (voir
 [Utilisation dans Home Assistant](./home-assistant.md)).
 
+## 6. Brancher Frigate
+
+Frigate démarre sans caméra ni MQTT. Suivre sa
+[mise en route](./frigate.md#mise-en-route) : broker MQTT, intégration MQTT de
+HA, intégration Frigate puis, au choix, alertes sur les téléphones.
+
 ## Mettre à jour
 
 - **Pont et Frigate** : `latest` ne met pas à jour une stack déjà déployée.
