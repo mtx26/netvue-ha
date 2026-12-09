@@ -29,6 +29,7 @@ from .const import (
     SETTINGS_STORAGE_KEY,
 )
 from .coordinator import NetvueCoordinator
+from .frigate import async_add_to_frigate
 from .rtsp import stream_url_from_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -218,6 +219,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_create_task(
+        hass, async_add_to_frigate(hass, entry, camera[1]), f"{DOMAIN}_frigate"
+    )
     return True
 
 

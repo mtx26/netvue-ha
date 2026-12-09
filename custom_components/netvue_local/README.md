@@ -67,6 +67,10 @@ déclencheurs, ni notifications d'événements). Utiliser
 [Frigate](https://docs.frigate.video/) et son
 [intégration Home Assistant](https://docs.frigate.video/integrations/home-assistant),
 installés à part, avec comme source le flux RTSP publié par le pont.
+Si l'intégration Frigate est installée avec l'URL interne de Frigate, chaque
+caméra Netvue lui est proposée une fois et ajoutée si Frigate ne lit pas
+encore son flux ; rien n'y est modifié ni supprimé (détail :
+`deployment/go-portainer.md`, § 5).
 Les anciennes entités IA et de zones et les anciennes options IA d'une entrée
 existante sont supprimées au chargement.
 

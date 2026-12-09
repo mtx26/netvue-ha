@@ -138,30 +138,25 @@ volume `frigate-config` (jamais réécrite ensuite) :
 
 1. Ouvrir `https://<nœud>:8971`. Le mot de passe de l'utilisateur `admin`
    figure dans les journaux du service `frigate` au premier démarrage.
-2. Dans **Paramètres → Éditeur de configuration**, ajouter les caméras, avec
-   un nom de 20 caractères au plus et le nom de flux donné par Netvue Local
-   (`netvue_<ip>`), par exemple :
-
-   ```yaml
-   cameras:
-     netvue_cam2:
-       ffmpeg:
-         inputs:
-           - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2_sd
-             roles: [detect]
-           - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2
-             roles: [record]
-       detect:
-         width: 640
-         height: 360
-         fps: 5
-   ```
-
-3. Pour Home Assistant, activer MQTT vers le Mosquitto existant
+2. Pour Home Assistant, activer MQTT vers le Mosquitto existant
    (`mqtt: {enabled: true, host: 127.0.0.1, user: …, password: …}`), puis
    installer l'intégration **Frigate** par HACS avec l'URL
    `http://127.0.0.1:5005` (port interne, HA partage le réseau host). Elle
    crée les entités caméra, les capteurs d'objets et les événements.
+3. Netvue Local propose alors à Frigate, une seule fois, chaque caméra qu'il
+   charge, d'après l'assistant « Add Camera » de Frigate : nom tiré de celui
+   de la caméra dans HA (`Entrée` → `entree`, nom affiché `Entrée`),
+   détection sur le sous-flux `_sd` (640×360, 5 i/s ; si
+   `NETVUE_SUB_STREAM=0`, corriger l'entrée de détection dans Frigate),
+   enregistrement du flux principal avec son, flux go2rtc pour le direct et
+   le micro (voie retour sur une connexion à part, son converti en Opus).
+   Pour les caméras déjà présentes dans HA, recharger Netvue Local. Une
+   caméra dont Frigate lit déjà le flux, sous n'importe quel nom, est laissée
+   telle quelle ; une caméra retirée ensuite de Frigate n'y revient pas ; un
+   nom déjà pris dans Frigate n'est jamais écrasé (avertissement dans les
+   journaux HA). Le son du direct et le micro de Frigate n'arrivent qu'à son
+   prochain redémarrage. Une URL d'intégration authentifiée (port 8971) est
+   refusée : l'ajout se fait alors par l'assistant de Frigate.
 4. Les zones, objets suivis et notifications se règlent dans Frigate et dans
    les automatisations HA.
 
