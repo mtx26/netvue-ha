@@ -15,7 +15,7 @@ package "Home Assistant" as HA {
 }
 
 package "Netvue Bridge\nGo" as Bridge {
-  component "CLI\ntest / run / serve / talk" as CLI
+  component "CLI\ntest / run / serve" as CLI
   component "API HTTP loopback\n127.0.0.1:8765" as API
   component "Manager\ndeux sessions par caméra" as Manager
   component "Client Netvue\ninternal/netvue" as Netvue
@@ -35,7 +35,7 @@ User --> Config : ajouter une caméra
 Config --> Coordinator : entrée HA persistée
 Coordinator --> API : HTTP JSON\nréconciliation / état / actions
 API --> Manager : valider et piloter
-CLI --> Netvue : test / run / talk
+CLI --> Netvue : test / run
 Manager --> Netvue : flux principal (1080p, son)\net sous-flux _sd (360p)
 Netvue <--> Camera : découverte UDP,\nprotocole LIVE sur TCP
 Netvue --> RTSP : vidéo H.264\net audio pris en charge
