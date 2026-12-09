@@ -227,7 +227,7 @@ func TestParseDiscoveryAcceptsOlderAndIncompleteOptionalFields(t *testing.T) {
 	}
 }
 
-func TestDiscoverCameraMetadataFromSimulator(t *testing.T) {
+func TestDiscoveryResultFromSimulator(t *testing.T) {
 	signal := -37
 	camera := netvuetest.Start(t, netvuetest.Options{
 		Host:            netvuetest.AllocHost(44),
@@ -240,10 +240,11 @@ func TestDiscoverCameraMetadataFromSimulator(t *testing.T) {
 		WiFiSSID:        "synthetic-wifi",
 		WiFiSignalLevel: &signal,
 	})
-	result, err := DiscoverCameraMetadata(context.Background(), "127.0.0.1", camera.Host())
+	device, err := discover(context.Background(), "127.0.0.1", camera.Host())
 	if err != nil {
-		t.Fatalf("DiscoverCameraMetadata() error = %v", err)
+		t.Fatalf("discover() error = %v", err)
 	}
+	result := device.discoveryResult()
 	if result.Host != camera.Host() || result.ConnectionPort != camera.Port() ||
 		result.Metadata == nil ||
 		result.Metadata.SerialNumber != "sim-serial" ||
@@ -326,4 +327,16 @@ func discoveryResponse(t *testing.T, host string, port int, key string, code int
 		t.Fatal(err)
 	}
 	return packet
+}
+
+func discoverLAN(ctx context.Context, source net.IP, subnet *net.IPNet, target *net.UDPAddr) ([]string, error) {
+	discovered, err := discoverLANMetadata(ctx, source, subnet, target)
+	if err != nil {
+		return nil, err
+	}
+	hosts := make([]string, 0, len(discovered))
+	for _, camera := range discovered {
+		hosts = append(hosts, camera.Host)
+	}
+	return hosts, nil
 }

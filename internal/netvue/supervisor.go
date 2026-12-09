@@ -95,16 +95,6 @@ func jitterDelay(delay time.Duration) time.Duration {
 	return delay - time.Duration(rand.Int64N(int64(spread)+1))
 }
 
-func supervise(
-	ctx context.Context,
-	target string,
-	runSession func(context.Context) error,
-	policy retryPolicy,
-	wait func(context.Context, time.Duration) bool,
-) error {
-	return superviseObserved(ctx, target, runSession, policy, wait, nil)
-}
-
 func superviseObserved(
 	ctx context.Context,
 	target string,

@@ -1147,3 +1147,45 @@ func mediaPacket(timestamp uint32, accessUnit []byte) []byte {
 	copy(body[5:], accessUnit)
 	return makePacketKind(uint32(len(body)), 0, packetMedia, body)
 }
+
+// Test shorthands for the LIVE request and receiver.
+
+func sendLiveRequest(ctx context.Context, conn net.Conn) error {
+	return sendLiveRequestChannels(ctx, conn, false, QualityAuto)
+}
+
+func receiveLive(ctx context.Context, conn net.Conn, publisher livePublisher) error {
+	return receiveLiveWithTimeoutsAndAudio(ctx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, false)
+}
+
+func receiveLiveWithTimeouts(
+	ctx context.Context,
+	conn net.Conn,
+	publisher livePublisher,
+	startupTimeout time.Duration,
+	silenceTimeout time.Duration,
+) error {
+	return receiveLiveWithTimeoutsAndAudio(ctx, conn, publisher, startupTimeout, silenceTimeout, false)
+}
+
+func receiveLiveWithTimeoutsAndAudio(
+	ctx context.Context,
+	conn net.Conn,
+	publisher livePublisher,
+	startupTimeout time.Duration,
+	silenceTimeout time.Duration,
+	requestAudio bool,
+) error {
+	return receiveLiveWithTalkController(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, nil)
+}
+
+func receiveLiveWithTalkController(
+	ctx context.Context,
+	conn net.Conn,
+	publisher livePublisher,
+	startupTimeout, silenceTimeout time.Duration,
+	requestAudio bool,
+	live *LiveTalkback,
+) error {
+	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, live, nil, QualityAuto)
+}

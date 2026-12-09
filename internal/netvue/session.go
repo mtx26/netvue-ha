@@ -162,10 +162,6 @@ func connectAndAuthenticate(ctx context.Context, device camera) (net.Conn, error
 	return conn, nil
 }
 
-func sendLiveRequest(ctx context.Context, conn net.Conn) error {
-	return sendLiveRequestChannels(ctx, conn, false, QualityAuto)
-}
-
 func sendLiveRequestChannels(ctx context.Context, conn net.Conn, includeAudio bool, quality int) error {
 	if err := contextError(ctx); err != nil {
 		return err
@@ -246,48 +242,6 @@ type livePublisher interface {
 type liveAudioPublisher interface {
 	ExpectAudio()
 	PushAudio(audioFrame, *audioParameters) error
-}
-
-func receiveLive(ctx context.Context, conn net.Conn, publisher livePublisher) error {
-	return receiveLiveWithAudio(ctx, conn, publisher, false)
-}
-
-func receiveLiveWithAudio(ctx context.Context, conn net.Conn, publisher livePublisher, requestAudio bool) error {
-	return receiveLiveWithTimeoutsAndAudio(
-		ctx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, requestAudio,
-	)
-}
-
-func receiveLiveWithTimeouts(
-	ctx context.Context,
-	conn net.Conn,
-	publisher livePublisher,
-	startupTimeout time.Duration,
-	silenceTimeout time.Duration,
-) error {
-	return receiveLiveWithTimeoutsAndAudio(ctx, conn, publisher, startupTimeout, silenceTimeout, false)
-}
-
-func receiveLiveWithTimeoutsAndAudio(
-	ctx context.Context,
-	conn net.Conn,
-	publisher livePublisher,
-	startupTimeout time.Duration,
-	silenceTimeout time.Duration,
-	requestAudio bool,
-) error {
-	return receiveLiveWithTalkController(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, nil)
-}
-
-func receiveLiveWithTalkController(
-	ctx context.Context,
-	conn net.Conn,
-	publisher livePublisher,
-	startupTimeout, silenceTimeout time.Duration,
-	requestAudio bool,
-	live *LiveTalkback,
-) error {
-	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, live, nil, QualityAuto)
 }
 
 func receiveLiveObserved(

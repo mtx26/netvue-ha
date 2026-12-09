@@ -222,3 +222,13 @@ func TestSuperviseStopsDuringBackoff(t *testing.T) {
 		t.Fatalf("supervisor took %s to stop during backoff", elapsed)
 	}
 }
+
+func supervise(
+	ctx context.Context,
+	target string,
+	runSession func(context.Context) error,
+	policy retryPolicy,
+	wait func(context.Context, time.Duration) bool,
+) error {
+	return superviseObserved(ctx, target, runSession, policy, wait, nil)
+}

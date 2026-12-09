@@ -50,20 +50,6 @@ type DiscoveryResult struct {
 	Metadata       *DiscoveryMetadata `json:"metadata,omitempty"`
 }
 
-// DiscoverLAN broadcasts discovery requests to the source interface's subnet.
-// Only hosts compatible with the existing unicast session protocol are returned.
-func DiscoverLAN(ctx context.Context, source string) ([]string, error) {
-	discovered, err := DiscoverLANMetadata(ctx, source)
-	if err != nil {
-		return nil, err
-	}
-	hosts := make([]string, 0, len(discovered))
-	for _, camera := range discovered {
-		hosts = append(hosts, camera.Host)
-	}
-	return hosts, nil
-}
-
 // DiscoverLANMetadata returns the non-sensitive metadata advertised by cameras.
 func DiscoverLANMetadata(ctx context.Context, source string) ([]DiscoveryResult, error) {
 	sourceIP, err := validateLANIPv4(source)
@@ -101,15 +87,6 @@ func DiscoverLANMetadata(ctx context.Context, source string) ([]DiscoveryResult,
 		}
 	}
 	return nil, errors.New("source address is not assigned to a local interface")
-}
-
-// DiscoverCameraMetadata requests one camera's local discovery response.
-func DiscoverCameraMetadata(ctx context.Context, source, target string) (DiscoveryResult, error) {
-	device, err := discover(ctx, source, target)
-	if err != nil {
-		return DiscoveryResult{}, err
-	}
-	return device.discoveryResult(), nil
 }
 
 type discoverySocket struct {
@@ -200,18 +177,6 @@ func (s *discoverySocket) read(buffer []byte) (int, *net.UDPAddr, error) {
 			}
 		}
 	}
-}
-
-func discoverLAN(ctx context.Context, source net.IP, subnet *net.IPNet, target *net.UDPAddr) ([]string, error) {
-	discovered, err := discoverLANMetadata(ctx, source, subnet, target)
-	if err != nil {
-		return nil, err
-	}
-	hosts := make([]string, 0, len(discovered))
-	for _, camera := range discovered {
-		hosts = append(hosts, camera.Host)
-	}
-	return hosts, nil
 }
 
 func discoverLANMetadata(
