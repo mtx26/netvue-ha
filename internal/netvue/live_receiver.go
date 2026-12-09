@@ -296,6 +296,9 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 				return atStage("audio direction", err)
 			}
 			receiver.audioDirection = true
+			if audioPublisher, ok := receiver.publisher.(liveAudioPublisher); ok {
+				audioPublisher.ExpectAudio()
+			}
 		}
 		receiver.channelReady = true
 	}

@@ -163,6 +163,9 @@ func TestReceiveLiveRequestsReceiveOnlyAudioForSelectedChannel(t *testing.T) {
 		publisher.audioParameters[0] != (audioParameters{sampleRate: 8000, sampleSize: 1, channels: 1}) {
 		t.Fatalf("audio frames/parameters = %+v / %+v", publisher.audioFrames, publisher.audioParameters)
 	}
+	if !publisher.audioExpected {
+		t.Fatal("publisher was not told to wait for the selected audio")
+	}
 }
 
 func TestReceiveLiveContinuesVideoWithUnsupportedAudioParameters(t *testing.T) {
@@ -213,6 +216,9 @@ func TestReceiveLiveContinuesVideoWithUnsupportedAudioParameters(t *testing.T) {
 	if publisher.CurrentPublicationFrames() == 0 || len(publisher.audioFrames) != 0 {
 		t.Fatalf("video frames=%d, audio frames=%d; want video and no audio",
 			publisher.CurrentPublicationFrames(), len(publisher.audioFrames))
+	}
+	if publisher.audioExpected {
+		t.Fatal("publisher waits for audio that was not selected")
 	}
 }
 
@@ -1003,6 +1009,7 @@ type audioTestPublisher struct {
 	audioParameters []audioParameters
 	audioErr        error
 	resetVideo      bool
+	audioExpected   bool
 }
 
 // Exercise the real audio publisher while keeping the video side synthetic.
@@ -1022,11 +1029,15 @@ func (publisher *realAudioTestPublisher) Push(accessUnit []byte, timestamp uint3
 	return err
 }
 
+func (publisher *realAudioTestPublisher) ExpectAudio() {}
+
 func (publisher *realAudioTestPublisher) PushAudio(frame audioFrame, parameters *audioParameters) error {
 	publisher.audioCalls++
 	publisher.audioError = publisher.audio.PushAudio(frame, parameters)
 	return publisher.audioError
 }
+
+func (publisher *audioTestPublisher) ExpectAudio() { publisher.audioExpected = true }
 
 func (publisher *audioTestPublisher) PushAudio(frame audioFrame, parameters *audioParameters) error {
 	publisher.audioFrames = append(publisher.audioFrames, frame)

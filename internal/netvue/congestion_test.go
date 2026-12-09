@@ -31,6 +31,7 @@ func (p *deltaCountingPublisher) Push(accessUnit []byte, _ uint32) error {
 	p.bytes.Add(uint64(len(accessUnit)))
 	return nil
 }
+func (p *deltaCountingPublisher) ExpectAudio()                                 {}
 func (p *deltaCountingPublisher) PushAudio(audioFrame, *audioParameters) error { return nil }
 func (p *deltaCountingPublisher) PublishedFrames() uint64                      { return p.frames.Load() }
 func (p *deltaCountingPublisher) CurrentPublicationFrames() uint64             { return p.frames.Load() }

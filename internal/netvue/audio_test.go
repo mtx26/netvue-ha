@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
 
 func TestParseAudioFrame(t *testing.T) {
@@ -414,5 +416,42 @@ func TestAudioRTPClockRemainsContinuousBeyondSignedTimestampRange(t *testing.T) 
 	want := uint32(uint64(8000) + uint64(elapsedMS)*8)
 	if got != want {
 		t.Fatalf("audio RTP timestamp after %d ms = %d, want %d", elapsedMS, got, want)
+	}
+}
+
+func TestPublisherWaitsForSelectedAudioBeforeTheFirstDescription(t *testing.T) {
+	server, _ := startTestRTSPServer(t)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/expected-audio"})
+	t.Cleanup(publisher.Close)
+	parameters := &audioParameters{sampleRate: 8000, sampleSize: 1, channels: 1}
+	audio := netvuetest.SilentADTS(8000, 1, 2)
+	publisher.ExpectAudio()
+	// The camera sends its first IDR before its first audio frame.
+	if err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 0 {
+		t.Fatalf("published before the selected audio: generation=%d err=%v", publisher.Generation(), err)
+	}
+	if err := publisher.PushAudio(audioFrame{timestamp: 10, payload: audio[0]}, parameters); err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.Push(testIDR, 40); err != nil || publisher.audioMedia == nil {
+		t.Fatalf("first description without audio: err=%v", err)
+	}
+	if err := publisher.PushAudio(audioFrame{timestamp: 50, payload: audio[1]}, parameters); err != nil {
+		t.Fatal(err)
+	}
+	if publisher.Generation() != 1 || publisher.CurrentPublicationFrames() != 1 {
+		t.Fatalf("publication restarted: generation=%d current=%d",
+			publisher.Generation(), publisher.CurrentPublicationFrames())
+	}
+}
+
+func TestPublisherStartsWithoutSelectedAudioThatNeverComes(t *testing.T) {
+	server, _ := startTestRTSPServer(t)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/missing-audio"})
+	t.Cleanup(publisher.Close)
+	publisher.ExpectAudio()
+	publisher.audioDeadline = time.Now().Add(-time.Millisecond)
+	if err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 1 || publisher.audioMedia != nil {
+		t.Fatalf("video-only publication after the audio wait: generation=%d err=%v", publisher.Generation(), err)
 	}
 }

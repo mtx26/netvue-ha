@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
@@ -30,6 +31,8 @@ const (
 	maxCodedH264Height = maxH264Height + 16
 	maxCodedH264Pixels = maxCodedH264Width * maxCodedH264Height
 	maxTimestampGap    = 10_000
+	// Covers several AAC frames (128 ms each at 8 kHz) after the first IDR.
+	firstAudioWait = time.Second
 )
 
 var (
@@ -79,6 +82,7 @@ type videoPublisher struct {
 	sps                 []byte
 	pps                 []byte
 	clock               timestampClock
+	audioDeadline       time.Time
 	started             bool
 	waitingIDR          bool
 	published           uint64
@@ -212,6 +216,11 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 		if !info.hasIDR {
 			return nil
 		}
+		// A first description without the selected audio would be replaced,
+		// dropping go2rtc and Frigate, as soon as the audio arrives.
+		if publisher.audioTrack == nil && time.Now().Before(publisher.audioDeadline) {
+			return nil
+		}
 		if len(publisher.sps) == 0 || len(publisher.pps) == 0 {
 			return withReason("IDR arrived before SPS/PPS", fmt.Errorf("%w: IDR arrived before SPS/PPS", ErrVideoNotReady))
 		}
@@ -251,6 +260,12 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 	publisher.published++
 	publisher.generationPublished++
 	return nil
+}
+
+// ExpectAudio delays the publication, up to firstAudioWait, until the first
+// audio frame gives its format.
+func (publisher *videoPublisher) ExpectAudio() {
+	publisher.audioDeadline = time.Now().Add(firstAudioWait)
 }
 
 func (publisher *videoPublisher) PushAudio(frame audioFrame, parameters *audioParameters) error {

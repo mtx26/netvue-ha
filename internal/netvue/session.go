@@ -258,6 +258,7 @@ type livePublisher interface {
 }
 
 type liveAudioPublisher interface {
+	ExpectAudio()
 	PushAudio(audioFrame, *audioParameters) error
 }
 

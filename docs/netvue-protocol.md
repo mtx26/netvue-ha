@@ -201,7 +201,11 @@ et ne garantissent pas la compatibilité des modèles Vigil.
 - Le pont sélectionne l'audio seulement si la découverte annonce la capacité
   correspondante et retombe sur une sélection vidéo seule si l'appareil rejette
   la sélection A/V. Il publie AAC/ADTS et PCM 16 bits en RTP avec l'horloge
-  audio dérivée de l'origine temporelle vidéo. Le lecteur Android standard
+  audio dérivée de l'origine temporelle vidéo. L'ACK ne dit pas si l'audio
+  sera AAC ou PCM : quand l'audio est sélectionné, le pont attend la première
+  trame audio, au plus 1 s, avant de publier, pour que la première description
+  RTSP contienne déjà l'audio (choix Go : sinon la publication redémarrait,
+  déconnectant go2rtc et Frigate, à chaque connexion). Le lecteur Android standard
   utilise aussi PCM 16 bits indépendamment de `samplesize` ; l'ordre des octets
   PCM sur cette caméra reste non vérifié. Le décodeur PCMU de l'application
   n'est pas implémenté par le pont.
