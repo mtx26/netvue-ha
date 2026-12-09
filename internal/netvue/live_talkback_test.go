@@ -518,3 +518,24 @@ func TestLiveTalkCanceledBeforeOpenDoesNotWrite(t *testing.T) {
 	}
 	controller.detach()
 }
+
+func TestLiveTalkPacingDoesNotAccumulateWriteJitter(t *testing.T) {
+	const frame = 128 * time.Millisecond
+	start := time.Unix(1000, 0)
+	next := nextTalkDeadline(time.Time{}, start, frame)
+	if !next.Equal(start.Add(frame)) {
+		t.Fatalf("first deadline: %v", next.Sub(start))
+	}
+	// Every write completes 5 ms after its deadline; the schedule must not slip.
+	for range 1000 {
+		next = nextTalkDeadline(next, next.Add(5*time.Millisecond), frame)
+	}
+	if want := start.Add(1001 * frame); !next.Equal(want) {
+		t.Fatalf("schedule drifted by %v", next.Sub(want))
+	}
+	// After a pause longer than a frame, restart from now instead of bursting.
+	resumed := next.Add(2 * time.Second)
+	if got := nextTalkDeadline(next, resumed, frame); !got.Equal(resumed.Add(frame)) {
+		t.Fatalf("resume deadline: %v", got.Sub(resumed))
+	}
+}

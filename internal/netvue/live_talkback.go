@@ -194,8 +194,19 @@ func (stream *TalkStream) WriteADTS(ctx context.Context, frame []byte) error {
 	if err := sendLivePacket(opCtx, s.writer, body, "live talkback media"); err != nil {
 		return talkFailure("audio send failed", err)
 	}
-	stream.next = time.Now().Add(time.Duration(int64(1024) * int64(time.Second) / int64(audio.rate)))
+	stream.next = nextTalkDeadline(stream.next, time.Now(), time.Duration(int64(1024)*int64(time.Second)/int64(audio.rate)))
 	return nil
+}
+
+// nextTalkDeadline advances from the previous deadline so write jitter does not
+// accumulate into latency. When more than one frame late (speech pause, stall
+// or first frame), it restarts from now instead of catching up with a burst.
+func nextTalkDeadline(previous, now time.Time, frame time.Duration) time.Time {
+	next := previous.Add(frame)
+	if next.Before(now) {
+		return now.Add(frame)
+	}
+	return next
 }
 
 // Close requests receive-only audio and releases the exclusive stream.
