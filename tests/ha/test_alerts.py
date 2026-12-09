@@ -21,18 +21,22 @@ def review(camera="garage", severity="alert", kind="new", before=None, review_id
     }})
 
 
+def describe(object_id: str, description: str) -> str:
+    return json.dumps({"type": "description", "id": object_id, "description": description,
+                       "camera": "garage"})
+
+
 class AlertsTests(HassTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.sent: list[tuple[str, dict]] = []
-        self.listeners = []
+        self.listeners: list[tuple[str, object]] = []
 
         async def subscribe(_hass, topic, listener):
-            self.assertEqual(topic, "frigate/reviews")
-            self.listeners.append(listener)
+            self.listeners.append((topic, listener))
 
             # Adding a camera reloads the entry, which subscribes again.
-            return lambda: self.listeners.remove(listener)
+            return lambda: self.listeners.remove((topic, listener))
 
         for item in (
             patch.object(alerts.mqtt, "async_wait_for_mqtt_client",
@@ -67,9 +71,10 @@ class AlertsTests(HassTestCase):
         self.assertEqual(result["type"], "create_entry")
         return selector
 
-    async def receive(self, payload: str) -> None:
-        for listener in self.listeners:
-            listener(SimpleNamespace(payload=payload))
+    async def receive(self, payload: str, topic: str = "frigate/reviews") -> None:
+        for subscribed, listener in self.listeners:
+            if subscribed == topic:
+                listener(SimpleNamespace(payload=payload))
         await self.hass.async_block_till_done()
 
     async def test_an_alert_of_a_netvue_camera_reaches_every_chosen_phone(self):
@@ -137,6 +142,27 @@ class AlertsTests(HassTestCase):
 
         self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "3"])
 
+    async def test_an_ai_description_quietly_replaces_the_text_of_its_alert(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(detections=["a"]))
+        # An object joining the review after its notification is described too.
+        await self.receive(review(kind="update", detections=["a", "b"]))
+        for payload in (
+            describe("b", "Un livreur dépose un colis."),
+            describe("unknown", "Not one of our alerts."),
+            describe("a", "   "),
+            json.dumps({"type": "face", "id": "a", "description": "x"}),
+            json.dumps(["a"]),
+            "not json",
+        ):
+            await self.receive(payload, "frigate/tracked_object_update")
+
+        alert, described = (sent for _, sent in self.sent)
+        self.assertEqual(described, {**alert, "message": "Un livreur dépose un colis.", "data": {
+            **alert["data"], "alert_once": True, "push": {"interruption-level": "passive"}}})
+
     async def test_alerts_outside_the_hours_are_not_sent(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
@@ -159,7 +185,8 @@ class AlertsTests(HassTestCase):
 
     async def test_unloading_the_bridge_stops_listening(self):
         await self.create_entry(name="Garage")
-        self.assertEqual(len(self.listeners), 1)
+        self.assertEqual([topic for topic, _ in self.listeners],
+                         ["frigate/reviews", "frigate/tracked_object_update"])
         await self.hass.config_entries.async_unload(self.bridge_entry.entry_id)
         self.assertEqual(self.listeners, [])
 

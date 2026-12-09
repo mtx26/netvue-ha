@@ -182,6 +182,70 @@ Prérequis et limites :
 - une caméra renommée dans Frigate après coup ne reçoit plus d'alertes ;
 - toucher la notification ouvre l'application, pas une page précise.
 
+### Descriptions par IA (facultatif)
+
+Frigate peut faire décrire chaque personne par une IA générative ; Netvue
+Local remplace alors le texte de la notification déjà reçue (« person ») par
+cette description, sans faire sonner le téléphone une deuxième fois. La
+description arrive après quelques secondes de mouvement, puis à nouveau,
+complétée, quand la personne est partie. Les images envoyées à l'IA quittent
+le réseau local si le fournisseur est dans le cloud.
+
+Avec Google Gemini :
+
+1. Créer une clé sur [Google AI Studio](https://aistudio.google.com/apikey)
+   et activer la facturation du projet : l'offre gratuite limite trop les
+   requêtes pour Frigate, et Google peut y utiliser les images.
+2. Dans Portainer, **Secrets > Add secret** : nom `FRIGATE_GEMINI_API_KEY`,
+   valeur la clé. Frigate lit seul les secrets dont le nom commence par
+   `FRIGATE_` ; la clé n'apparaît ni dans la configuration ni dans
+   l'environnement.
+3. Donner ce secret au service `frigate` de la stack, puis la mettre à jour :
+
+   ```yaml
+   services:
+     frigate:
+       secrets:
+         - FRIGATE_GEMINI_API_KEY
+   secrets:
+     FRIGATE_GEMINI_API_KEY:
+       external: true
+   ```
+
+   Il n'est pas dans `deployment/go-stack.yaml`, qui ne démarrerait plus sans
+   ce secret : le rajouter après chaque reprise du fichier.
+4. Dans l'éditeur de configuration de Frigate, ajouter :
+
+   ```yaml
+   genai:
+     gemini:
+       provider: gemini
+       api_key: "{FRIGATE_GEMINI_API_KEY}"
+       model: gemini-2.5-flash
+       roles: [descriptions]
+   objects:
+     genai:
+       enabled: true
+       objects: [person]
+       send_triggers:
+         # Première description après 10 images en mouvement, sans attendre
+         # que la personne parte.
+         after_significant_updates: 10
+       object_prompts:
+         person: >-
+           Ces images montrent une personne filmée par une caméra de maison.
+           En une seule phrase courte en français, dis ce qu'elle fait et
+           pourquoi elle est probablement là, sans décrire ses vêtements.
+           Si c'est un livreur ou un facteur, ou si elle dépose ou prend un
+           colis, commence par « Livraison : ». Si elle rôde, essaie d'ouvrir
+           ou regarde par les fenêtres, commence par « Suspect : ».
+   ```
+
+Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
+`gemini-2.5-flash`. Les descriptions apparaissent aussi dans Frigate
+(**Explorer**). Seules les alertes déjà notifiées sont mises à jour : une
+description ne contourne ni la plage horaire ni le délai entre deux alertes.
+
 ## Mesures et limites
 
 Mesure locale (une caméra, scène calme, essai de 150 s) : 5 images/s

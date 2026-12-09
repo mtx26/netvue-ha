@@ -3,10 +3,10 @@
 Frigate publishes its reviews on MQTT. The first time a review matches the
 bridge's options (cameras, objects, hours, delay between alerts), it goes to
 every phone (Home Assistant Companion app) chosen there, with the snapshot
-served by the Frigate integration.
+served by the Frigate integration. When Frigate's generative AI describes one of
+its objects, the description replaces the text of that notification.
 """
 
-from collections import deque
 from datetime import datetime, time, timedelta
 import json
 import logging
@@ -32,6 +32,10 @@ CONF_ALERT_DELAY = "alert_delay"  # minutes between two alerts of a camera
 # shortcut: Frigate's default MQTT topic prefix; read it from the Frigate
 # integration if someone changes it.
 REVIEWS_TOPIC = "frigate/reviews"
+DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
+# Reviews and objects remembered for their descriptions; enough for the
+# reviews in progress at once.
+REMEMBERED = 100
 
 
 def available_phones(hass: HomeAssistant) -> dict[str, str]:
@@ -51,9 +55,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             _LOGGER.warning("Frigate alerts are not sent: the MQTT integration is not set up")
         return
 
-    # Reviews already notified, so that their updates are not; enough for the
-    # reviews in progress at once.
-    notified: deque[str] = deque(maxlen=100)
+    notified: dict[str, dict] = {}  # review id: notification sent
+    reviews: dict[str, str] = {}  # Frigate object id: review id notified
     last_sent: dict[str, datetime] = {}
 
     @callback
@@ -65,19 +68,52 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             return
         if (notification := alert_notification(entry, message.payload)) is None:
             return
+        detections = notification.pop("detections")
         review_id, camera = notification["data"]["tag"], notification["data"]["group"]
-        now = dt_util.utcnow()
-        delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
-        last = last_sent.get(camera)
-        if review_id in notified or (last is not None and now - last < delay):
+        if review_id not in notified:
+            now = dt_util.utcnow()
+            delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
+            if (last := last_sent.get(camera)) is not None and now - last < delay:
+                return
+            last_sent[camera] = now
+            _remember(notified, review_id, notification)
+            _send(hass, entry, phones, notification)
+        # Objects may join the review after its notification.
+        for object_id in detections:
+            _remember(reviews, object_id, review_id)
+
+    @callback
+    def description_received(message: mqtt.ReceiveMessage) -> None:
+        try:
+            update = json.loads(message.payload)
+            description = str(update["description"]).strip()
+            notification = notified.get(reviews.get(update["id"], ""))
+        except (ValueError, KeyError, TypeError, AttributeError):
             return
-        notified.append(review_id)
-        last_sent[camera] = now
-        for phone in phones:
-            entry.async_create_background_task(
-                hass, _async_notify(hass, phone, notification), f"{phone} alert")
+        phones = entry.options.get(CONF_ALERT_PHONES)
+        if update.get("type") != "description" or not description or not notification or not phones:
+            return
+        # Quietly: the phone already rang for this alert.
+        quiet = {"alert_once": True, "push": {"interruption-level": "passive"}}
+        _send(hass, entry, phones, {**notification, "message": description,
+                                    "data": {**notification["data"], **quiet}})
 
     entry.async_on_unload(await mqtt.async_subscribe(hass, REVIEWS_TOPIC, review_received))
+    entry.async_on_unload(
+        await mqtt.async_subscribe(hass, DESCRIPTIONS_TOPIC, description_received))
+
+
+def _remember(memory: dict, key: str, value) -> None:
+    memory[key] = value
+    if len(memory) > REMEMBERED:
+        del memory[next(iter(memory))]
+
+
+def _send(hass: HomeAssistant, entry: ConfigEntry, phones: list[str], notification: dict) -> None:
+    # The same tag replaces the notification already on the phone.
+    for phone in phones:
+        entry.async_create_background_task(
+            hass, _async_notify(hass, phone, notification), f"{phone} alert")
 
 
 def in_alert_hours(options: dict, now: time) -> bool:
@@ -92,6 +128,8 @@ def in_alert_hours(options: dict, now: time) -> bool:
 def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     """Notification of a review of a Netvue camera matching the bridge's options, else None.
 
+    The ids of the review's Frigate objects are under "detections", to remove before sending.
+
     Without chosen objects, Frigate's alerts match (a detection matches once
     Frigate promotes it); with chosen objects, any review showing one of them.
     """
@@ -100,6 +138,7 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
         after = review["after"]
         review_id = after["id"]
         data = after.get("data") or {}
+        detections = [str(object_id) for object_id in data.get("detections") or []]
         # Frigate marks objects confirmed by a second model with "-verified".
         objects = dict.fromkeys(str(name).removesuffix("-verified")
                                 for name in data.get("objects") or [])
@@ -123,8 +162,9 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
         "title": title,
         "message": ", ".join(objects) or after.get("camera"),
         "data": {"group": f"frigate-{after.get('camera')}", "tag": review_id},
+        "detections": detections,
     }
-    if detections := data.get("detections"):
+    if detections:
         notification["data"]["image"] = (
             f"/api/frigate/notifications/{detections[0]}/snapshot.jpg")
     return notification
