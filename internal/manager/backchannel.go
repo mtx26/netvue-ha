@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,8 +15,11 @@ import (
 )
 
 // The microphone reaches the camera through the ONVIF backchannel of the main
-// RTSP stream (go2rtc relays the browser's Opus). Speech opens on the first
-// packet and closes after talkSilence without one. One speaker at a time,
+// RTSP stream (go2rtc relays the browser's Opus). Speech opens after
+// talkVoiceFrames distinct frames and closes after talkSilence without one: a
+// muted browser microphone keeps sending one identical frame of silence, 50
+// times a second, after a few distinct ones at the call start (measured
+// through go2rtc with Advanced Camera Card). One speaker at a time,
 // identified by RTSP session and RTP SSRC: go2rtc carries every browser of a
 // stream on one session, each with its own SSRC. The speaker keeps the floor
 // until it pauses, even after a failure or the duration limit, so a continuous
@@ -25,6 +29,7 @@ const talkPacketQueue = 32
 // Variables so that tests can shorten them.
 var (
 	talkSilence      = time.Second
+	talkVoiceFrames  = 10 // 200 ms of 20 ms frames
 	talkMaxDuration  = time.Minute
 	talkOpenTimeout  = 5 * time.Second
 	talkCloseTimeout = 5 * time.Second
@@ -39,7 +44,12 @@ type backchannelTalk struct {
 	closed  bool
 	speaker any
 	packets chan *rtp.Packet
-	workers sync.WaitGroup
+	// Last frame received and the number of distinct frames in a row.
+	// shortcut: shared by every sender; two browsers sending at once look like voice
+	// to each other, still one speaker at a time.
+	lastFrame []byte
+	voiceRun  int
+	workers   sync.WaitGroup
 }
 
 func newBackchannelTalk(
@@ -64,7 +74,16 @@ func (t *backchannelTalk) deliver(session any, packet *rtp.Packet) {
 	if t.closed {
 		return
 	}
+	if bytes.Equal(packet.Payload, t.lastFrame) {
+		t.voiceRun = 0
+		return
+	}
+	t.lastFrame = append(t.lastFrame[:0], packet.Payload...)
+	t.voiceRun++
 	if t.speaker == nil {
+		if t.voiceRun < talkVoiceFrames {
+			return
+		}
 		t.speaker = speaker
 		t.packets = make(chan *rtp.Packet, talkPacketQueue)
 		t.workers.Add(1)

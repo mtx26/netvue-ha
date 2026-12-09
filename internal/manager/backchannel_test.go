@@ -23,9 +23,9 @@ const managerCameraGroup = 23
 
 func shortTalkTimers(t *testing.T, silence, maxDuration time.Duration) {
 	t.Helper()
-	oldSilence, oldMax := talkSilence, talkMaxDuration
-	talkSilence, talkMaxDuration = silence, maxDuration
-	t.Cleanup(func() { talkSilence, talkMaxDuration = oldSilence, oldMax })
+	oldSilence, oldMax, oldVoice := talkSilence, talkMaxDuration, talkVoiceFrames
+	talkSilence, talkMaxDuration, talkVoiceFrames = silence, maxDuration, 1
+	t.Cleanup(func() { talkSilence, talkMaxDuration, talkVoiceFrames = oldSilence, oldMax, oldVoice })
 }
 
 // fakeTalk records each speech: the packets its conversion read and how it ended.
@@ -117,8 +117,52 @@ func (s *fakeTalkSink) Close(context.Context) error {
 	return nil
 }
 
+// opusPacket carries a payload of its own: identical frames are silence.
 func opusPacket(sequence uint16) *rtp.Packet {
-	return &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: sequence}, Payload: []byte{0xf8}}
+	return &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: sequence},
+		Payload: []byte{0x78, byte(sequence >> 8), byte(sequence), 0x03}}
+}
+
+// Measured through go2rtc: a muted browser microphone keeps sending the same
+// Opus frame 50 times a second, after a few distinct frames at the call start.
+func TestBackchannelTalkIgnoresMutedMicrophone(t *testing.T) {
+	shortTalkTimers(t, 150*time.Millisecond, time.Minute)
+	talkVoiceFrames = 10
+	fake, talk := newFakeTalk(t)
+	sequence := uint16(0)
+	muted := func(duration time.Duration) {
+		for end := time.Now().Add(duration); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			packet := opusPacket(sequence)
+			packet.Payload = []byte{0x78, 0x07, 0xc9, 0x79}
+			talk.deliver("browser", packet)
+			sequence++
+		}
+	}
+	for range 4 { // encoder start
+		talk.deliver("browser", opusPacket(sequence))
+		sequence++
+	}
+	muted(300 * time.Millisecond)
+	if opens, _ := fake.state(); opens != 0 {
+		t.Fatalf("opens = %d with a muted microphone", opens)
+	}
+	voice := sequence
+	for range 15 {
+		talk.deliver("browser", opusPacket(sequence))
+		sequence++
+	}
+	start := time.Now()
+	muted(400 * time.Millisecond)
+	fake.waitEnd(t, 1)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("speech ended after %v; muted frames must not hold it", elapsed)
+	}
+	// Speech opens on the tenth voice frame; the first silent frame differs from
+	// the last voice frame and passes too.
+	if opens, speeches := fake.state(); opens != 1 ||
+		!slices.Equal(speeches[0], []uint16{voice + 9, voice + 10, voice + 11, voice + 12, voice + 13, voice + 14, voice + 15}) {
+		t.Fatalf("opens = %d, speeches = %v; want the voice from its tenth frame", opens, speeches)
+	}
 }
 
 func TestBackchannelTalkOpensOnFirstPacketAndClosesAfterSilence(t *testing.T) {

@@ -130,7 +130,10 @@ Pour le micro, activer **Paramètres → Système → Labs → Two-way audio**
 (HA 2026.11 ou plus) et ouvrir HA en HTTPS. La caméra est en **demi-duplex** :
 son micro est coupé pendant que l'on parle. Plusieurs spectateurs peuvent
 regarder en même temps ; le pont n'accepte qu'un locuteur à la fois, ouvre la
-parole au premier paquet audio et la referme après 1 s de silence.
+parole après 200 ms de voix et la referme après 1 s de silence. Un micro coupé
+dans le navigateur (bouton micro d'Advanced Camera Card pendant un appel)
+continue d'envoyer une même trame de silence : le pont la reconnaît, et la
+caméra repasse en écoute.
 
 Le pont reçoit le micro en Opus sur le backchannel RTSP, le convertit en
 AAC-LC/ADTS (FFmpeg) et l'envoie sur la session Netvue supervisée, jamais une
