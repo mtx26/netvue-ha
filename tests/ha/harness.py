@@ -9,9 +9,11 @@ or production Home Assistant is involved.
 """
 
 import asyncio
+import re
 import socket
 import tempfile
 import unittest
+from typing import NamedTuple
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
@@ -21,10 +23,17 @@ from homeassistant.auth import auth_manager_from_config
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.netvue_local import bridge_api
-from custom_components.netvue_local.const import DOMAIN
+from custom_components.netvue_local.const import DOMAIN, SUBENTRY_CAMERA
 
 HOST = "192.168.10.2"
 STREAM_NAME = "netvue_192_168_10_2"
+
+
+class Camera(NamedTuple):
+    """A camera: the bridge config entry and the camera's subentry id."""
+
+    entry: config_entries.ConfigEntry
+    id: str
 
 
 class _Resolver(ThreadedResolver):
@@ -52,6 +61,7 @@ class FakeBridge:
     async def start(self) -> None:
         app = web.Application()
         base = "/api/v1/cameras"
+        app.router.add_get("/api/v1/status", self._status)
         app.router.add_post("/api/v1/discovery", self._discovery)
         app.router.add_get("/api/v1/webrtc/ice", self._ice)
         app.router.add_route("*", "/api/v1/webrtc/config", self._webrtc_config)
@@ -80,14 +90,20 @@ class FakeBridge:
             return web.Response(status=self.status_override)
         return None
 
+    async def _status(self, request):
+        return self._forced(request) or web.json_response(
+            {"cameras": [self.cameras[host] for host in sorted(self.cameras)]})
+
     async def _discovery(self, request):
         return self._forced(request) or web.json_response(
             {"cameras": [{"host": host} if isinstance(host, str) else host
                          for host in self.discovered]})
 
     async def _ice(self, request):
-        if self.turn_response is None:
+        if not self.webrtc_config["enabled"]:
             return web.Response(status=204)
+        if self.turn_response is None:  # Cloudflare gave no credentials
+            return web.json_response({"error": "unavailable"}, status=503)
         return web.json_response(self.turn_response)
 
     async def _webrtc_config(self, request):
@@ -101,9 +117,11 @@ class FakeBridge:
         config = {**self.webrtc_config, **await request.json()}
         if "api_token" in config:
             config["token_configured"] = bool(config["api_token"])
-        # Like the Go manager: enabled TURN needs a key and a token.
-        if config["enabled"] and not (config["key_id"] and config["token_configured"]):
-            return web.Response(status=400)
+        # Like the Go manager (validTURNSettings).
+        if ((config["key_id"] and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", config["key_id"]))
+                or re.search(r"\s", config.get("api_token", ""))
+                or (config["enabled"] and not (config["key_id"] and config["token_configured"]))):
+            return web.json_response({"error": "invalid TURN settings"}, status=400)
         self.webrtc_config = config
         return web.json_response({
             key: value for key, value in self.webrtc_config.items()
@@ -114,6 +132,11 @@ class FakeBridge:
         if (forced := self._forced(request)) is not None:
             return forced
         data = await request.json()
+        # Like Manager.AddCamera: idempotent, 409 on another stream name.
+        if (existing := self.cameras.get(data["host"])) is not None:
+            if existing["stream_name"] != data["stream_name"]:
+                return web.json_response({"error": "conflict"}, status=409)
+            return web.json_response(existing)
         camera = {**data, "rtsp_url": f"rtsp://127.0.0.1:8554/{data['stream_name']}",
                   "state": "supervising"}
         self.cameras[data["host"]] = camera
@@ -188,46 +211,66 @@ class HassTestCase(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     # -- helpers ---------------------------------------------------------
-    async def create_entry(self, host: str = HOST, name: str = "Test", **options):
-        """Add a camera through the manual config flow, as a user would."""
+    async def setup_bridge(self, key_id: str = "", api_token: str = ""):
+        """Add the bridge entry through the config flow, as a user would."""
         flow = self.hass.config_entries.flow
         result = await flow.async_init(DOMAIN, context={"source": "user"})
-        result = await flow.async_configure(result["flow_id"], {"next_step_id": "manual"})
-        result = await flow.async_configure(result["flow_id"], {"name": name, "host": host})
+        result = await flow.async_configure(
+            result["flow_id"], {"turn_key_id": key_id, "turn_api_token": api_token})
         assert result["type"] == "create_entry", result
         await self.hass.async_block_till_done()
-        entry = result["result"]
-        if options:
-            manager = self.hass.config_entries.options
-            result = await manager.async_init(entry.entry_id)
-            result = await manager.async_configure(result["flow_id"], {"host": host, **options})
-            assert result["type"] == "create_entry", result
-            await self.hass.async_block_till_done()
-        return entry
+        return result["result"]
 
-    async def add_raw_entry(self, data: dict, options: dict | None = None):
-        """Add a pre-existing config entry (e.g. legacy data) without going through the flow."""
-        entry = config_entries.ConfigEntry(
-            data=data, domain=DOMAIN, title="Raw", version=1, minor_version=1,
-            source="user", options=options or {}, unique_id=None, discovery_keys={},
-            subentries_data=(),
-        )
-        await self.hass.config_entries.async_add(entry)
+    @property
+    def bridge_entry(self):
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        return entries[0] if entries else None
+
+    async def camera_flow(self, user_input: dict | None = None):
+        """Open the "Add camera" flow of the bridge entry (and submit it if asked)."""
+        manager = self.hass.config_entries.subentries
+        result = await manager.async_init(
+            (self.bridge_entry.entry_id, SUBENTRY_CAMERA), context={"source": "user"})
+        if user_input is not None:
+            result = await manager.async_configure(result["flow_id"], user_input)
+        return result
+
+    async def create_entry(self, host: str = HOST, name: str = "Test") -> Camera:
+        """Add a camera (and the bridge entry first if needed), as a user would."""
+        if self.bridge_entry is None:
+            await self.setup_bridge()
+        result = await self.camera_flow({"name": name, "host": host})
+        assert result["type"] == "create_entry", result
         await self.hass.async_block_till_done()
+        entry = self.bridge_entry
+        subentry_id = next(subentry_id for subentry_id, subentry in entry.subentries.items()
+                           if subentry.data["host"] == host)
+        return Camera(entry, subentry_id)
+
+    def add_v1_entry(self, data: dict, title: str = "Old", options: dict | None = None,
+                     disabled_by=None):
+        """Store a per-camera entry of a version before 0.6, without setting it up."""
+        entry = config_entries.ConfigEntry(
+            data=data, domain=DOMAIN, title=title, version=1, minor_version=1,
+            source="user", options=options or {}, unique_id=None, discovery_keys={},
+            subentries_data=(), disabled_by=disabled_by,
+        )
+        # As Home Assistant's own MockConfigEntry.add_to_hass does.
+        self.hass.config_entries._entries[entry.entry_id] = entry
         return entry
 
-    def entity_id(self, entry, domain: str, suffix: str | None = None) -> str:
+    def entity_id(self, camera: Camera, domain: str, suffix: str | None = None) -> str:
         """Resolve an entity by unique id (entity names are translated)."""
-        unique_id = entry.entry_id if suffix is None else f"{entry.entry_id}_{suffix}"
+        unique_id = camera.id if suffix is None else f"{camera.id}_{suffix}"
         found = er.async_get(self.hass).async_get_entity_id(domain, DOMAIN, unique_id)
         assert found is not None, f"no {domain} entity {unique_id}"
         return found
 
-    def state(self, entry, domain: str, suffix: str | None = None):
-        return self.hass.states.get(self.entity_id(entry, domain, suffix))
+    def state(self, camera: Camera, domain: str, suffix: str | None = None):
+        return self.hass.states.get(self.entity_id(camera, domain, suffix))
 
-    async def refresh(self, entry) -> None:
-        await entry.runtime_data.async_refresh()
+    async def refresh(self, _camera: Camera | None = None) -> None:
+        await self.bridge_entry.runtime_data.async_refresh()
         await self.hass.async_block_till_done()
 
 

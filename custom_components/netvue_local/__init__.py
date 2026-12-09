@@ -1,272 +1,73 @@
-"""Netvue Local integration for an existing local bridge."""
+"""Netvue Local: Home Assistant side of the local Netvue Bridge.
 
-import asyncio
+One config entry stands for the bridge (with the optional Cloudflare TURN key);
+each camera is one of its config subentries.
+"""
+
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.storage import Store
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
+from homeassistant.helpers.typing import ConfigType
 
-from .bridge_api import (
-    BridgeError,
-    async_get_webrtc_config,
-    async_set_webrtc_config,
-    async_stop_camera,
-)
-from .const import (
-    CONF_HOST,
-    CONF_STREAM_NAME,
-    CONF_STREAM_URL,
-    DOMAIN,
-    CONF_TURN_ENABLED,
-    CONF_TURN_KEY_ID,
-    CONF_TURN_API_TOKEN,
-    CONF_TURN_CLEAR_TOKEN,
-    GLOBAL_SETTINGS_DEFAULTS,
-    SETTINGS_STORAGE_KEY,
-)
-from .coordinator import NetvueCoordinator
+from .bridge_api import BridgeError, async_delete_camera
+from .const import CONF_HOST, CONF_TURN_API_TOKEN, DOMAIN
+from .coordinator import NetvueCoordinator, async_apply_turn, entry_settings
 from .frigate import async_add_to_frigate
-from .rtsp import stream_url_from_name
+from .migration import ISSUE_TURN_NOT_MIGRATED, async_merge_camera_entries
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [
-    Platform.CAMERA,
-    Platform.BINARY_SENSOR,
-    Platform.SENSOR,
-    Platform.BUTTON,
-]
-
-_MANAGED_SECTIONS = "_managed_sections"
-_TOKEN_CONFIGURED = "turn_token_configured"
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.BUTTON]
 
 
-class NetvueSettings:
-    """TURN settings, token included, kept by Home Assistant for the bridge.
-
-    The bridge holds them in memory only: they are pushed again at startup and
-    whenever the bridge has restarted (see NetvueCoordinator).
-    """
-
-    def __init__(self, hass: HomeAssistant) -> None:
-        self.hass = hass
-        self.store = Store(
-            hass, 1, SETTINGS_STORAGE_KEY, private=True, atomic_writes=True
-        )
-        self.lock = asyncio.Lock()
-        self.values = dict(GLOBAL_SETTINGS_DEFAULTS)
-        self.token_configured = False
-        self.loaded = False
-        self.managed = False
-
-    async def _load(self) -> None:
-        if self.loaded:
-            return
-        saved = await self.store.async_load()
-        # Stores written before 0.4.0 list the sections set from Home Assistant;
-        # one that never set TURN leaves the bridge configuration authoritative.
-        if saved is not None and "turn" in saved.get(_MANAGED_SECTIONS, ("turn",)):
-            self.values.update({key: saved[key] for key in GLOBAL_SETTINGS_DEFAULTS
-                                if key in saved})
-            self.token_configured = bool(self.values[CONF_TURN_API_TOKEN].strip())
-            self.managed = True
-            if self.values[CONF_TURN_ENABLED] and not self.token_configured:
-                # Older stores did not keep the token; the bridge kept it.
-                _LOGGER.warning(
-                    "TURN is enabled but its API token is not stored in Home Assistant; "
-                    "enter it again in the Netvue global settings"
-                )
-        else:
-            turn = await async_get_webrtc_config(self.hass)
-            if (type(turn.get("enabled")) is not bool
-                    or not isinstance(turn.get("key_id"), str)
-                    or type(turn.get("token_configured")) is not bool):
-                raise BridgeError("Bridge returned invalid settings")
-            self.values.update({
-                CONF_TURN_ENABLED: turn["enabled"],
-                CONF_TURN_KEY_ID: turn["key_id"],
-                CONF_TURN_API_TOKEN: None,
-            })
-            self.token_configured = turn["token_configured"]
-        self.loaded = True
-
-    async def async_public(self) -> dict:
-        async with self.lock:
-            await self._load()
-            return {
-                key: value for key, value in self.values.items()
-                if key != CONF_TURN_API_TOKEN
-            } | {_TOKEN_CONFIGURED: self.token_configured}
-
-    async def _apply(self, values: dict) -> None:
-        await async_set_webrtc_config(
-            self.hass,
-            enabled=values[CONF_TURN_ENABLED],
-            key_id=values[CONF_TURN_KEY_ID],
-            api_token=values[CONF_TURN_API_TOKEN],
-        )
-
-    async def async_restore(self) -> None:
-        async with self.lock:
-            await self._load()
-            # Enabled TURN without its token would be refused by the bridge.
-            if self.managed and (self.token_configured or not self.values[CONF_TURN_ENABLED]):
-                await self._apply(self.values)
-
-    async def async_update(self, changes: dict) -> None:
-        async with self.lock:
-            await self._load()
-            values = {**self.values, **{
-                key: value for key, value in changes.items()
-                if key in GLOBAL_SETTINGS_DEFAULTS
-                and (key != CONF_TURN_API_TOKEN or value)
-            }}
-            # Once set from Home Assistant, TURN is restored from here only: a
-            # token known to the bridge alone (environment) is not carried over.
-            if changes.get(CONF_TURN_CLEAR_TOKEN) or values[CONF_TURN_API_TOKEN] is None:
-                values[CONF_TURN_API_TOKEN] = ""
-            if (
-                type(values[CONF_TURN_ENABLED]) is not bool
-                or not isinstance(values[CONF_TURN_KEY_ID], str)
-                or not isinstance(values[CONF_TURN_API_TOKEN], str)
-                or len(values[CONF_TURN_KEY_ID]) > 256
-                or len(values[CONF_TURN_API_TOKEN]) > 4096
-                or (values[CONF_TURN_ENABLED] and (
-                    not values[CONF_TURN_KEY_ID].strip()
-                    or not values[CONF_TURN_API_TOKEN].strip()
-                ))
-            ):
-                raise ValueError("Invalid global settings")
-            if not changes or values == self.values:
-                return
-            try:
-                await self._apply(values)
-            except BridgeError:
-                try:
-                    await self._apply(self.values)
-                except BridgeError:
-                    pass
-                raise
-            await self.store.async_save(values)
-            self.values = values
-            self.token_configured = bool(values[CONF_TURN_API_TOKEN].strip())
-            self.managed = True
-
-
-def async_get_settings(hass: HomeAssistant) -> NetvueSettings:
-    if SETTINGS_STORAGE_KEY not in hass.data:
-        hass.data[SETTINGS_STORAGE_KEY] = NetvueSettings(hass)
-    return hass.data[SETTINGS_STORAGE_KEY]
-
-
-def _managed_camera(entry: ConfigEntry) -> tuple[str, str]:
-    host = entry.options.get(CONF_HOST, entry.data.get(CONF_HOST))
-    url = entry.options.get(CONF_STREAM_URL, entry.data.get(CONF_STREAM_URL))
-    name = entry.options.get(CONF_STREAM_NAME, entry.data.get(CONF_STREAM_NAME))
-    if not isinstance(host, str) or not isinstance(name, str):
-        raise ValueError("Camera entry must contain the current managed stream settings")
-    if url != stream_url_from_name(name):
-        raise ValueError("Camera entry contains an unmanaged RTSP URL")
-    return host, name
-
-
-# Options of retired features: WebRTC player switches and the custom AI (now Frigate).
-_LEGACY_OPTIONS = (
-    "webrtc_enabled", "experimental_talkback",
-    "ai_enabled", "ai_confidence", "ai_fps", "ai_confirmation_frames", "ai_zones", "ai_rules",
-    "notification_targets", "notification_cooldown",
-    "overlay_live", "overlay_replay", "overlay_export",
-)
-# Unique id suffixes of the entities of those features, AI zones included.
-_LEGACY_ENTITIES = (
-    "_ai_detection", "_ai_detection_enabled", "_detected_objects", "_recording",
-    "_start_recording", "_stop_recording", "_continuous_recording",
-)
-
-
-async def _async_remove_legacy(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Drop the options, entities and AI event history of retired features."""
-    if any(key in entry.options for key in _LEGACY_OPTIONS):
-        hass.config_entries.async_update_entry(entry, options={
-            key: value for key, value in entry.options.items() if key not in _LEGACY_OPTIONS
-        })
-    registry = er.async_get(hass)
-    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
-        suffix = item.unique_id.removeprefix(entry.entry_id)
-        if suffix in _LEGACY_ENTITIES or suffix.startswith("_zone_"):
-            registry.async_remove(item.entity_id)
-    await Store(hass, 1, f"{DOMAIN}_events_{entry.entry_id}").async_remove()
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    await async_merge_camera_entries(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
-        camera = _managed_camera(entry)
-    except (KeyError, ValueError) as exc:
-        raise ConfigEntryNotReady(
-            "Camera entry uses an unsupported configuration; remove and add it again"
-        ) from exc
-    await _async_remove_legacy(hass, entry)
-    coordinator = NetvueCoordinator(hass, entry, *camera)
-    try:
-        await async_get_settings(hass).async_restore()
-        await coordinator.camera.async_reconcile()
+        await async_apply_turn(hass, entry)
     except BridgeError as exc:
-        raise ConfigEntryNotReady("Netvue Bridge session manager is unavailable") from exc
-    await coordinator.async_refresh()
-    entry.runtime_data = coordinator
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN, translation_key="bridge_unavailable",
+            translation_placeholders={"error": str(exc)},
+        ) from exc
+    if entry.data.get(CONF_TURN_API_TOKEN):
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_TURN_NOT_MIGRATED)
+    coordinator = entry.runtime_data = NetvueCoordinator(hass, entry)
+    # Registered first: a camera added during setup still reloads the entry.
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+    await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_create_task(
-        hass, async_add_to_frigate(hass, entry, camera[1]), f"{DOMAIN}_frigate"
-    )
+    for subentry_id in coordinator.cameras:
+        entry.async_create_task(
+            hass, async_add_to_frigate(hass, entry, entry.subentries[subentry_id]),
+            f"{DOMAIN}_frigate",
+        )
     return True
 
 
+async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    # Adding, changing or removing a camera, or changing TURN, reloads the entry;
+    # the coordinator then adds or stops the bridge sessions.
+    if entry_settings(entry) != entry.runtime_data.settings:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    camera = _managed_camera(entry)
-    unloaded = []
-    cancelled = False
+    # Bridge sessions keep running (Frigate reads them); removal stops them.
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    async def finish(operation):
-        nonlocal cancelled
-        task = asyncio.ensure_future(operation)
-        while True:
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                if task.cancelled():
-                    raise
-                cancelled = True
 
-    try:
-        for platform in PLATFORMS:
-            result = await finish(hass.config_entries.async_forward_entry_unload(entry, platform))
-            if result:
-                unloaded.append(platform)
-            if cancelled:
-                raise asyncio.CancelledError
-            if not result:
-                _LOGGER.warning("Unable to unload all Netvue platforms; the bridge session was retained")
-                break
-        else:
-            await finish(async_stop_camera(hass, camera[0]))
-            # Once deletion is confirmed, complete the unload rather than
-            # restoring an active entry whose bridge session no longer exists.
-            return True
-    except BaseException as exc:
-        if unloaded:
-            await finish(hass.config_entries.async_forward_entry_setups(entry, unloaded))
-        if cancelled:
-            raise asyncio.CancelledError from exc
-        if not isinstance(exc, BridgeError):
-            raise
-        _LOGGER.warning("Unable to stop the bridge session while unloading the entry: %s", exc)
-        return False
-    if unloaded:
-        await finish(hass.config_entries.async_forward_entry_setups(entry, unloaded))
-    if cancelled:
-        raise asyncio.CancelledError
-    return False
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    for subentry in entry.subentries.values():
+        try:
+            await async_delete_camera(hass, subentry.data[CONF_HOST])
+        except BridgeError as exc:
+            _LOGGER.warning("Unable to stop the bridge session of %s: %s", subentry.title, exc)

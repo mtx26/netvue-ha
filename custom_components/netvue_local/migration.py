@@ -1,0 +1,115 @@
+"""One-shot merge of the per-camera entries of versions before 0.6.
+
+Each old entry becomes a camera subentry of a single bridge entry, under the
+old entry id: unique ids, devices, entity ids and history are kept. The first
+enabled old entry becomes the bridge entry; disabled cameras are merged as
+active ones. TURN comes from the old settings store; a TURN key the bridge got
+from its environment cannot be read back, so a repair issue asks for it.
+Remove this module once no installation runs a version before 0.6.
+"""
+
+import logging
+from types import MappingProxyType
+
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import (
+    device_registry as dr, entity_registry as er, issue_registry as ir,
+)
+from homeassistant.helpers.storage import Store
+
+from .bridge_api import BridgeError, async_request
+from .const import (
+    BRIDGE_TITLE, CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA,
+)
+from .frigate import CONF_FRIGATE_OFFERED
+from .rtsp import validate_host
+
+_LOGGER = logging.getLogger(__name__)
+
+ISSUE_TURN_NOT_MIGRATED = "turn_not_migrated"
+_SETTINGS_STORE = f"{DOMAIN}.settings"
+# Entity unique id suffixes of 0.5, camera included; others are retired features.
+_ENTITY_SUFFIXES = ("", "_rtsp", "_unavailable", "_session", "_diagnostic",
+                    "_frame_rate", "_bitrate", "_resolution", "_restart")
+
+
+async def async_merge_camera_entries(hass: HomeAssistant) -> None:
+    old = [entry for entry in hass.config_entries.async_entries(DOMAIN) if entry.version == 1]
+    if not old:
+        return
+    bridge = next((entry for entry in old if not entry.disabled_by), old[0])
+    old.remove(bridge)
+    old.insert(0, bridge)
+    store = Store(hass, 1, _SETTINGS_STORE)
+    saved = await store.async_load() or {}
+    turn = {CONF_TURN_KEY_ID: "", CONF_TURN_API_TOKEN: ""}
+    if saved.get("turn_enabled") and saved.get(CONF_TURN_KEY_ID) and saved.get(CONF_TURN_API_TOKEN):
+        turn = {key: saved[key] for key in turn}
+    elif await _async_bridge_turn_enabled(hass, saved.get("turn_enabled", False)):
+        _LOGGER.warning("The TURN key could not be migrated; enter it in the Netvue Bridge entry")
+        ir.async_create_issue(
+            hass, DOMAIN, ISSUE_TURN_NOT_MIGRATED, is_fixable=False,
+            severity=ir.IssueSeverity.WARNING, translation_key=ISSUE_TURN_NOT_MIGRATED)
+    cameras = {}
+    for entry in old:
+        try:
+            host = validate_host(entry.options.get(CONF_HOST, entry.data.get(CONF_HOST)))
+        except (ValueError, TypeError):
+            continue
+        # An invalid or duplicate address: the camera is dropped with its entities.
+        if host not in {camera.unique_id for camera in cameras.values()}:
+            cameras[entry.entry_id] = ConfigSubentry(
+                data=MappingProxyType({
+                    CONF_HOST: host,
+                    CONF_FRIGATE_OFFERED: bool(entry.data.get(CONF_FRIGATE_OFFERED)),
+                }),
+                subentry_id=entry.entry_id, subentry_type=SUBENTRY_CAMERA,
+                title=entry.title, unique_id=host,
+            )
+    hass.config_entries.async_update_entry(
+        bridge, version=2, title=BRIDGE_TITLE, data=turn, options={}, unique_id=None)
+
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    for entry in old:
+        keep = entry.entry_id in cameras
+        if keep and entry.disabled_by and not bridge.disabled_by:
+            _LOGGER.warning("Disabled camera %s is now enabled; delete it if unused", entry.title)
+        if keep:
+            hass.config_entries.async_add_subentry(bridge, cameras[entry.entry_id])
+        for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
+            if keep:
+                devices.async_update_device(
+                    device.id, new_config_entry_id=bridge.entry_id,
+                    new_config_subentry_id=entry.entry_id,
+                    disabled_by=_enabled(bridge, device.disabled_by, dr.DeviceEntryDisabler))
+            else:
+                devices.async_remove_device(device.id)
+        for item in er.async_entries_for_config_entry(entities, entry.entry_id):
+            if keep and item.unique_id.removeprefix(entry.entry_id) in _ENTITY_SUFFIXES:
+                entities.async_update_entity(
+                    item.entity_id, config_entry_id=bridge.entry_id,
+                    config_subentry_id=entry.entry_id,
+                    disabled_by=_enabled(bridge, item.disabled_by, er.RegistryEntryDisabler))
+            else:
+                entities.async_remove(item.entity_id)
+        # AI event history of 0.4.
+        await Store(hass, 1, f"{DOMAIN}_events_{entry.entry_id}").async_remove()
+    for entry in old[1:]:
+        await hass.config_entries.async_remove(entry.entry_id)
+    await store.async_remove()
+
+
+def _enabled(bridge: ConfigEntry, disabled_by, disabler):
+    # Disabled with its old entry: enabled with an enabled bridge entry.
+    if bridge.disabled_by or disabled_by != disabler.CONFIG_ENTRY:
+        return disabled_by
+    return None
+
+
+async def _async_bridge_turn_enabled(hass: HomeAssistant, default: bool) -> bool:
+    try:
+        _, config = await async_request(hass, "GET", "webrtc/config")
+    except BridgeError:
+        return default
+    return bool(isinstance(config, dict) and config.get("enabled"))

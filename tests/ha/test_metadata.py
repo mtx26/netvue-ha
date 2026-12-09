@@ -8,10 +8,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.netvue_local.bridge_api import (
-    BridgeError, CameraHealth, SessionStatus, _camera_response, async_discover_cameras,
+    BridgeError, CameraHealth, SessionStatus, async_discover_cameras, parse_camera,
 )
 from custom_components.netvue_local.const import DOMAIN
-from harness import HOST, STREAM_NAME, HassTestCase
+from harness import HOST, HassTestCase
 
 OTHER_HOST = "192.168.10.3"
 METADATA = {
@@ -35,19 +35,22 @@ def camera_record(host=HOST, metadata=None):
 
 
 class MetadataTests(HassTestCase):
-    def device(self, entry):
-        devices = dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
-        self.assertEqual(len(devices), 1)
-        return devices[0]
+    def device(self, cam):
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, cam.id), cam.entry.entry_id)
+        self.assertIsNotNone(device)
+        return device
 
-    def entity_ids(self, entry):
+    def entity_ids(self, cam):
         return {
             entity.unique_id: (entity.entity_id, entity.device_id)
             for entity in er.async_entries_for_config_entry(
-                er.async_get(self.hass), entry.entry_id)
+                er.async_get(self.hass), cam.entry.entry_id)
+            if entity.config_subentry_id == cam.id
         }
 
     async def test_initial_metadata_populates_device_and_existing_diagnostic(self):
+        await self.setup_bridge()  # a bridge session HA does not know would be stopped
         self.bridge.cameras[HOST] = camera_record(metadata=METADATA)
         entry = await self.create_entry()
         device = self.device(entry)
@@ -55,7 +58,7 @@ class MetadataTests(HassTestCase):
         self.assertEqual(device.serial_number, METADATA["serial_number"])
         self.assertEqual(device.sw_version, "1.0")
         self.assertIsNone(device.model)
-        self.assertEqual(device.identifiers, {(DOMAIN, entry.entry_id)})
+        self.assertEqual(device.identifiers, {(DOMAIN, entry.id)})
         self.assertEqual(len(self.entity_ids(entry)), 9)
         attributes = self.state(entry, "sensor", "diagnostic").attributes
         self.assertEqual(attributes["wifi_ssid"], METADATA["wifi_ssid"])
@@ -89,7 +92,7 @@ class MetadataTests(HassTestCase):
     async def test_refresh_updates_firmware_and_recovers_metadata_without_stream_restart(self):
         # A legacy response first; metadata can appear after the entity is already live.
         entry = await self.create_entry()
-        coordinator = entry.runtime_data
+        coordinator = entry.entry.runtime_data
         entity = camera.get_camera_from_entity_id(self.hass, self.entity_id(entry, "camera"))
         stream = await entity.async_create_stream()  # No worker or network started.
         self.assertIsNotNone(stream)
@@ -109,7 +112,7 @@ class MetadataTests(HassTestCase):
                 self.assertEqual(self.device(entry).sw_version, firmware)
                 self.assertEqual(entity.device_info["sw_version"], firmware)
                 self.assertIs(entity.stream, stream)
-                self.assertIs(entry.runtime_data, coordinator)
+                self.assertIs(entry.entry.runtime_data, coordinator)
                 self.assertIs(camera.get_camera_from_entity_id(
                     self.hass, self.entity_id(entry, "camera")), entity)
                 self.assertEqual(self.device(entry).id, device_id)
@@ -118,9 +121,10 @@ class MetadataTests(HassTestCase):
             remove.assert_not_awaited()
             start_stream.assert_not_called()
             stop_stream.assert_not_called()
-        self.assertEqual(self.bridge.requests, [("GET", f"/api/v1/cameras/{HOST}")] * 2)
+        self.assertEqual(self.bridge.requests, [("GET", "/api/v1/status")] * 2)
 
     async def test_missing_metadata_keeps_last_known_registry_data_but_not_diagnostics(self):
+        await self.setup_bridge()  # a bridge session HA does not know would be stopped
         self.bridge.cameras[HOST] = camera_record(metadata=METADATA)
         entry = await self.create_entry()
         self.bridge.cameras[HOST].pop("metadata")
@@ -133,15 +137,16 @@ class MetadataTests(HassTestCase):
         self.assertNotIn("capabilities", attributes)
 
     async def test_identical_serials_do_not_merge_entries_devices_or_entities(self):
+        await self.setup_bridge()  # a bridge session HA does not know would be stopped
         self.bridge.cameras[HOST] = camera_record(metadata=METADATA)
-        self.bridge.cameras[OTHER_HOST] = camera_record(OTHER_HOST, METADATA)
         first = await self.create_entry()
+        self.bridge.cameras[OTHER_HOST] = camera_record(OTHER_HOST, METADATA)
         second = await self.create_entry(host=OTHER_HOST, name="Other")
         first_ids, second_ids = self.entity_ids(first), self.entity_ids(second)
         self.assertNotEqual(self.device(first).id, self.device(second).id)
         self.assertEqual(self.device(first).serial_number, self.device(second).serial_number)
-        self.assertEqual(self.device(first).identifiers, {(DOMAIN, first.entry_id)})
-        self.assertEqual(self.device(second).identifiers, {(DOMAIN, second.entry_id)})
+        self.assertEqual(self.device(first).identifiers, {(DOMAIN, first.id)})
+        self.assertEqual(self.device(second).identifiers, {(DOMAIN, second.id)})
         self.bridge.cameras[HOST]["metadata"] = {**METADATA, "firmware_version": "2.0"}
         await self.refresh(first)
         await self.refresh(second)
@@ -161,6 +166,7 @@ class MetadataTests(HassTestCase):
         self.assertEqual(self.bridge.requests, [("POST", "/api/v1/discovery")] * 2)
 
     async def test_diagnostics_update_raw_zero_and_false_without_logging_values(self):
+        await self.setup_bridge()  # a bridge session HA does not know would be stopped
         self.bridge.cameras[HOST] = camera_record(metadata=METADATA)
         entry = await self.create_entry()
         self.bridge.cameras[HOST]["metadata"] = {
@@ -175,56 +181,53 @@ class MetadataTests(HassTestCase):
         self.assertEqual(attributes["capabilities"], {"audio": False, "sd_card": True})
 
 
-class MetadataParsingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_camera_health_is_parsed_and_invalid_counters_rejected(self):
-        response = AsyncMock()
-        response.json.return_value = camera_record()
-        response.json.return_value["health"] = {
+class MetadataParsingTests(unittest.TestCase):
+    def test_camera_health_is_parsed_and_invalid_counters_rejected(self):
+        data = camera_record()
+        data["health"] = {
             "state": "reconnecting", "last_frame_at": "2026-01-01T00:00:00Z",
             "reconnection_count": 2, "downtime_seconds": 12.5,
             "last_error": "Connection error", "frame_rate": 0.8,
             "bitrate_kbps": 950.5, "width": 1920, "height": 1080,
         }
-        session = await _camera_response(response, HOST, STREAM_NAME)
+        session = parse_camera(data, HOST)
         self.assertEqual(session.health, CameraHealth(
             "reconnecting", "2026-01-01T00:00:00Z", 2, 12.5, "Connection error", 0.8,
             950.5, 1920, 1080,
         ))
         for key, invalid in (("bitrate_kbps", -1), ("width", 1.5), ("height", -2)):
-            valid = response.json.return_value["health"][key]
-            response.json.return_value["health"][key] = invalid
+            valid = data["health"][key]
+            data["health"][key] = invalid
             with self.assertRaises(BridgeError):
-                await _camera_response(response, HOST, STREAM_NAME)
-            response.json.return_value["health"][key] = valid
-        del response.json.return_value["health"]["frame_rate"]
-        session = await _camera_response(response, HOST, STREAM_NAME)
+                parse_camera(data, HOST)
+            data["health"][key] = valid
+        del data["health"]["frame_rate"]
+        session = parse_camera(data, HOST)
         self.assertEqual(session.health.frame_rate, 0.0)
-        del response.json.return_value["health"]["bitrate_kbps"]
-        session = await _camera_response(response, HOST, STREAM_NAME)
+        del data["health"]["bitrate_kbps"]
+        session = parse_camera(data, HOST)
         self.assertIsNone(session.health.bitrate_kbps)
-        response.json.return_value["health"]["frame_rate"] = -1
+        data["health"]["frame_rate"] = -1
         with self.assertRaises(BridgeError):
-            await _camera_response(response, HOST, STREAM_NAME)
-        response.json.return_value["health"]["frame_rate"] = 0
-        response.json.return_value["health"]["reconnection_count"] = True
+            parse_camera(data, HOST)
+        data["health"]["frame_rate"] = 0
+        data["health"]["reconnection_count"] = True
         with self.assertRaises(BridgeError):
-            await _camera_response(response, HOST, STREAM_NAME)
+            parse_camera(data, HOST)
 
-    async def test_legacy_response_preserves_session_status_defaults(self):
-        response = AsyncMock()
-        response.json.return_value = camera_record()
-        self.assertEqual(await _camera_response(response, HOST, STREAM_NAME),
+    def test_legacy_response_preserves_session_status_defaults(self):
+        data = camera_record()
+        self.assertEqual(parse_camera(data, HOST),
                          SessionStatus("supervising", None))
 
-    async def test_invalid_optional_values_are_unknown_not_session_errors(self):
-        response = AsyncMock()
-        response.json.return_value = camera_record(metadata={
+    def test_invalid_optional_values_are_unknown_not_session_errors(self):
+        data = camera_record(metadata={
             "serial_number": 42, "firmware_version": [], "wifi_ssid": False,
             "wifi_signal_level": True,
             "capabilities": {"audio": "true", "flip": 1, "light": None, "future": True},
         })
-        response.json.return_value["connection_port"] = True
-        session = await _camera_response(response, HOST, STREAM_NAME)
+        data["connection_port"] = True
+        session = parse_camera(data, HOST)
         self.assertEqual(session.state, "supervising")
         self.assertIsNone(session.connection_port)
         self.assertIsNone(session.metadata.serial_number)

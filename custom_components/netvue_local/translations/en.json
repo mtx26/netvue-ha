@@ -2,86 +2,93 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add a camera",
-        "description": "Choose bridge discovery or manual entry.",
-        "menu_options": {"discovery": "Discover cameras", "manual": "Enter an address"}
-      },
-      "manual": {
-        "title": "Enter an address",
-        "description": "Enter a display name and IPv4 address. The integration creates a unique stream and asks the bridge to start it.",
+        "title": "Netvue Bridge",
+        "description": "Connects Home Assistant to the Netvue Bridge running on this host (127.0.0.1:8765). Cloudflare TURN is only needed for the live view and the microphone away from home: leave both fields empty for local use. Guide: https://github.com/mtx26/netvue-ha/blob/main/docs/acces-distant.md",
         "data": {
-          "name": "Display name",
-          "host": "Camera IPv4 address"
+          "turn_key_id": "TURN key ID",
+          "turn_api_token": "TURN API token"
+        },
+        "data_description": {
+          "turn_key_id": "ID of a Cloudflare Realtime TURN key (not an SFU app nor a tunnel).",
+          "turn_api_token": "API token generated for that same key. Stored in Home Assistant, never shown."
         }
       },
-      "discovery": {
-        "title": "Discover cameras",
-        "description": "Leave unchecked to retry, or check to enter an address manually.",
-        "data": {"manual": "Enter an address manually"}
-      },
-      "select": {
-        "title": "Select a camera",
-        "description": "Choose an address and name, or check manual entry.",
+      "reconfigure": {
+        "title": "Netvue Bridge settings",
+        "description": "Stored TURN token: {token}. Leave the token empty to keep it; clear the key ID to turn TURN off.",
         "data": {
-          "name": "Display name",
-          "host": "Discovered camera",
-          "manual": "Enter an address manually"
+          "turn_key_id": "TURN key ID",
+          "turn_api_token": "TURN API token"
+        },
+        "data_description": {
+          "turn_key_id": "ID of a Cloudflare Realtime TURN key (not an SFU app nor a tunnel).",
+          "turn_api_token": "Leave empty to keep the stored token."
         }
       }
     },
     "error": {
-      "invalid_input": "Invalid IPv4 address or display name.",
-      "already_configured": "This camera is already configured.",
-      "discovery_failed": "Discovery failed or the bridge is unavailable.",
-      "no_cameras": "No cameras found.",
-      "no_new_cameras": "All cameras found are already configured."
+      "cannot_connect": "Cannot reach the Netvue bridge on 127.0.0.1:8765. Check that its service is running on the Home Assistant host.",
+      "turn_incomplete": "Enter both the TURN key ID and its API token, or neither.",
+      "turn_invalid": "The bridge refused this TURN key ID or token (invalid characters).",
+      "turn_unavailable": "Cloudflare returned no TURN credentials: check that the token belongs to this key and that the bridge can reach rtc.live.cloudflare.com."
     },
     "abort": {
-      "already_configured": "This camera is already configured."
+      "single_instance_allowed": "Netvue Local is already configured. Add cameras from its page."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Camera options",
-        "description": "Choose the settings page to open.",
-        "menu_options": {
-          "camera": "Camera (IP address)",
-          "global_settings": "Global settings (all cameras)"
+  "config_subentries": {
+    "camera": {
+      "entry_type": "Camera",
+      "initiate_flow": {
+        "user": "Add camera",
+        "reconfigure": "Reconfigure camera"
+      },
+      "step": {
+        "user": {
+          "title": "Add a Netvue camera",
+          "description": "The bridge searched the local network: pick a camera or type its IPv4 address. Its session starts right away.",
+          "data": {
+            "name": "Name",
+            "host": "Camera IPv4 address"
+          },
+          "data_description": {
+            "name": "Name of the camera device in Home Assistant.",
+            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended."
+          }
+        },
+        "reconfigure": {
+          "title": "Change the camera",
+          "description": "A new address stops the old bridge session and starts a new one.",
+          "data": {
+            "name": "Name",
+            "host": "Camera IPv4 address"
+          },
+          "data_description": {
+            "name": "Name of the camera device in Home Assistant.",
+            "host": "Private IPv4 address (192.168.x.y, 10.x.y.z or 172.16–31.x.y). A fixed DHCP lease is recommended."
+          }
         }
       },
-      "camera": {
-        "title": "Camera",
-        "description": "IPv4 address of the camera on the local network.",
-        "data": {
-          "host": "Camera IPv4 address"
-        }
+      "error": {
+        "invalid_host": "Enter a private IPv4 address.",
+        "invalid_name": "Enter a name.",
+        "already_configured": "This camera is already configured.",
+        "discovery_failed": "The bridge could not search the network: type the camera address.",
+        "no_cameras": "No new camera found on the network: type its address."
       },
-      "global_settings": {
-        "title": "Global settings",
-        "description": "These settings apply to every camera. Stored TURN token: {turn_token_status}. Leave the token empty to keep it; clear it only with TURN disabled.",
-        "data": {
-          "turn_enabled": "TURN relay enabled",
-          "turn_key_id": "TURN key ID",
-          "turn_api_token": "New TURN API token (secret)",
-          "turn_clear_token": "Clear the stored TURN token"
-        }
+      "abort": {
+        "already_configured": "This camera is already configured."
       }
-    },
-    "error": {
-      "invalid_input": "Invalid IPv4 address.",
-      "already_configured": "This camera is already configured.",
-      "bridge_unavailable": "Netvue Bridge is unavailable; retry saving the options.",
-      "invalid_global_settings": "Enabled TURN requires a key and token; disable TURN before clearing its token."
-    },
-    "abort": {
-      "already_configured": "This camera is already configured."
     }
   },
   "entity": {
     "binary_sensor": {
-      "rtsp_available": {"name": "RTSP H.264 stream available"},
-      "camera_unavailable": {"name": "Camera unavailable"}
+      "rtsp_available": {
+        "name": "RTSP H.264 stream available"
+      },
+      "camera_unavailable": {
+        "name": "Camera unavailable"
+      }
     },
     "sensor": {
       "session": {
@@ -114,12 +121,34 @@
           "session_unknown": "Session status unknown"
         }
       },
-      "frame_rate": {"name": "Frame rate"},
-      "bitrate": {"name": "Video bitrate"},
-      "resolution": {"name": "Resolution"}
+      "frame_rate": {
+        "name": "Frame rate"
+      },
+      "bitrate": {
+        "name": "Video bitrate"
+      },
+      "resolution": {
+        "name": "Resolution"
+      }
     },
     "button": {
-      "restart_session": {"name": "Restart session"}
+      "restart_session": {
+        "name": "Restart session"
+      }
+    }
+  },
+  "exceptions": {
+    "bridge_unavailable": {
+      "message": "Netvue bridge unavailable: {error}"
+    },
+    "restart_failed": {
+      "message": "Unable to restart the camera session: {error}"
+    }
+  },
+  "issues": {
+    "turn_not_migrated": {
+      "title": "TURN key not migrated",
+      "description": "The bridge used a Cloudflare TURN key that Home Assistant could not take over, so remote viewing through TURN is off. Enter the key ID and API token in **Settings > Devices & services > Netvue Local > Netvue Bridge > Reconfigure**."
     }
   }
 }

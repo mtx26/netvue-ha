@@ -36,3 +36,8 @@ Compatibilité Android pour cette génération ; modules natifs du live view ;
 transport direct, cloud ou mixte ; rôle de TCP/5555 ; voie autorisée sans
 root ni carte SD. Les faits de protocole et leurs limites sont dans
 [netvue-protocol.md](./netvue-protocol.md).
+
+## Voir aussi
+
+- [Protocole LAN Netvue](./netvue-protocol.md)
+- [Accueil du wiki](./README.md)

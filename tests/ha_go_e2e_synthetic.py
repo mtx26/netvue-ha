@@ -207,19 +207,29 @@ async def main():
             await hass.async_start()
             flow = hass.config_entries.flow
             result = await flow.async_init("netvue_local", context={"source": "user"})
-            result = await flow.async_configure(
-                result["flow_id"], {"next_step_id": "discovery"}
-            )
-            if result["type"] != "form" or result["step_id"] != "select":
-                raise RuntimeError(f"Synthetic LAN discovery failed: {result}")
-            result = await flow.async_configure(
-                result["flow_id"],
-                {"name": "Synthetic Netvue", "host": camera_host, "manual": False},
-            )
+            result = await flow.async_configure(result["flow_id"], {})
             if result["type"] != "create_entry":
-                raise RuntimeError("Synthetic Home Assistant entry was not created")
+                raise RuntimeError(f"Synthetic bridge entry was not created: {result}")
             entry = result["result"]
             await hass.async_block_till_done()
+
+            async def add_camera(host, name, discovered):
+                subentries = hass.config_entries.subentries
+                result = await subentries.async_init(
+                    (entry.entry_id, "camera"), context={"source": "user"})
+                if result["type"] != "form" or (
+                        discovered
+                        and host not in result["data_schema"].schema["host"].config["options"]):
+                    raise RuntimeError(f"Synthetic LAN discovery failed: {result}")
+                result = await subentries.async_configure(
+                    result["flow_id"], {"name": name, "host": host})
+                if result["type"] != "create_entry":
+                    raise RuntimeError(f"Synthetic camera {name} was not created: {result}")
+                await hass.async_block_till_done()
+                return next(subentry_id for subentry_id, subentry in entry.subentries.items()
+                            if subentry.data["host"] == host)
+
+            camera_id = await add_camera(camera_host, "Synthetic Netvue", discovered=True)
             registry = er.async_get(hass)
 
             def entity_id(domain):
@@ -230,8 +240,8 @@ async def main():
                 }.get(domain)
                 entities = [item.entity_id for item in er.async_entries_for_config_entry(
                     registry, entry.entry_id) if item.domain == domain and (
-                        suffix is None or item.unique_id == f"{entry.entry_id}_{suffix}"
-                    )]
+                        item.unique_id == (camera_id if suffix is None
+                                           else f"{camera_id}_{suffix}"))]
                 if len(entities) != 1:
                     raise RuntimeError(f"Expected one {domain} entity, got {entities}")
                 return entities[0]
@@ -285,13 +295,9 @@ async def main():
                 )
 
             await wait_camera_ready(camera2_host)
+            # Home Assistant owns the bridge's camera list: B is added through it too.
+            await add_camera(camera2_host, "Synthetic Netvue B", discovered=False)
             async with ClientSession() as session:
-                async with session.post(
-                    "http://127.0.0.1:8765/api/v1/cameras",
-                    json={"host": camera2_host, "stream_name": "synthetic-camera-b"},
-                ) as response:
-                    if response.status != 202:
-                        raise RuntimeError(f"Go manager did not add camera B: {response.status}")
                 async with session.get(
                     f"http://127.0.0.1:8765/api/v1/cameras/{camera_host}"
                 ) as response:
@@ -422,23 +428,18 @@ async def main():
                 await wait_camera_login_count(camera2_host, expected_fault_logins + 1)
                 await decode_rtsp_stream(camera_b["stream_name"])
 
+            # Removing the integration stops every session it configured.
+            await hass.config_entries.async_remove(entry.entry_id)
+            await hass.async_block_till_done()
             async with ClientSession() as session:
-                async with session.delete(
-                    f"http://127.0.0.1:8765/api/v1/cameras/{camera2_host}"
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError("Go manager did not remove synthetic camera B")
-
-            if not await hass.config_entries.async_unload(entry.entry_id):
-                raise RuntimeError("Synthetic Home Assistant entry failed to unload")
-            async with ClientSession() as session:
-                async with session.get(
-                    f"http://127.0.0.1:8765/api/v1/cameras/{camera_host}"
-                ) as response:
-                    if response.status != 404:
-                        raise RuntimeError("Go manager retained the unloaded camera")
+                for host in (camera_host, camera2_host):
+                    async with session.get(
+                        f"http://127.0.0.1:8765/api/v1/cameras/{host}"
+                    ) as response:
+                        if response.status != 404:
+                            raise RuntimeError("Go manager retained a removed camera")
             print("HA -> Go discovery -> synthetic Netvue -> Go RTSP -> HA JPEG: "
-                  "failure diagnostic, explicit restart and unload verified", flush=True)
+                  "failure diagnostic, explicit restart and removal verified", flush=True)
             print("Go multi-camera E2E: camera B failure isolated, reconnect and RTSP decode verified",
                   flush=True)
             print("Synthetic protocol errors: flagged header, wrong packet kind, invalid JSON, "

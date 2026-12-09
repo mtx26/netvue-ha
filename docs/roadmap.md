@@ -1,4 +1,4 @@
-﻿# Netvue Bridge — Roadmap
+# Netvue Bridge — Roadmap
 
 ## Objectif
 
@@ -21,11 +21,12 @@ fiable, performante, modulaire et simple à installer.
 |---|---|---|
 | 🧪 | Métadonnées LAN | Série, firmware, capacités, SSID et niveau de signal exposés et testés hors ligne ; présence réelle des champs et compatibilité d'autres modèles à vérifier |
 | 💡 | Informations appareil supplémentaires | Étudier modèle, version matérielle, MAC, IP Wi-Fi/Ethernet, propriétaire et état cloud ; sources et faisabilité locale à vérifier, sans dépendance cloud obligatoire |
-| 🧪 | Configurateur Home Assistant | Pages Caméra et Paramètres globaux (TURN). Les caméras restent sélectionnables sans entité disponible ; tests synthétiques validés. Essai sur l’installation réelle nécessaire |
+| 🧪 | Configurateur Home Assistant | Configuration native 0.6.0 : une entrée Netvue Bridge (clé et jeton TURN saisis à l'installation, vérifiés auprès du pont et de Cloudflare, modifiables par Reconfigurer), caméras en sous-entrées (recherche LAN ou IPv4, reconfiguration, suppression), HA source de vérité pour le pont, diagnostics, migration automatique des entrées par caméra. Implémenté et testé hors ligne ; essai sur l'installation réelle (migration de garage et jardin) à faire ([phase 74](../findings/phase74-config-native-ha-et-wiki.md)) |
 | 🔄 | Reprise réseau multi-caméra | Supervision Go et reprise testées synthétiquement ; signalisation ICE et détection de blocage vidéo corrigées. Reprise TCP validée une fois sur Entrée ; validation navigateur réelle, pertes Wi-Fi, tests HA complets, charge et déploiement restent à consolider ([phase 69](../findings/phase69-fiabilite-connexion.md)) |
 | 🧪 | Fluidité après congestion | Le pont détecte les images-clés seules, renvoie le `Q3` et expose la cadence (`frame_rate`). Testé hors ligne ; sur les deux caméras en local, retour à 12 i/s en 2,6 à 12,5 s après une congestion de 15 s (objectif de 10 s non tenu dans un essai : silence vidéo de la caméra). Déploiement et mesure sur 48 h (moins de 5 % des segments sous 3 i/s) à faire ([phase 72](../findings/phase72-fluidite-congestion.md)) |
 | 🧪 | Qualité HD et sous-flux SD | Deux sessions par caméra : flux principal 1080p, sous-flux 360p `_sd` lu par Frigate. Testé hors ligne ; deux sessions réelles simultanées validées en local, congestion comprise. Déploiement, charge CPU, disque et Wi-Fi à mesurer ; miniatures HA sur le sous-flux à faire ([phase 73](../findings/phase73-nouvelle-architecture.md)) |
-| 🧪 | Pont = caméra IP standard | Le pont sert ses flux en RTSP (8554) avec backchannel ONVIF pour le micro ; direct et micro par le go2rtc de HA ; Frigate lit ces flux pour la détection et l'enregistrement ; WebRTC du pont, MediaMTX et enregistrement maison archivés. Testé hors ligne de bout en bout ; déployé le 08/12. Sur caméra réelle : flux HD et SD connectés, son émis par le backchannel RTSP entendu sur le haut-parleur (micro de la caméra coupé pendant la parole, en alternat). À valider dans un vrai navigateur, sur iPhone et à distance ([phase 73](../findings/phase73-nouvelle-architecture.md)) |
+| 🧪 | Pont = caméra IP standard | Le pont sert ses flux en RTSP (8554) avec backchannel ONVIF pour le micro ; direct et micro par le go2rtc de HA ; Frigate lit ces flux pour la détection et l'enregistrement ; WebRTC du pont, MediaMTX et enregistrement maison archivés. Testé hors ligne de bout en bout ; déployé le 08/12. Sur caméra réelle : flux HD et SD connectés, son émis par le backchannel RTSP entendu sur le haut-parleur (micro de la caméra coupé pendant la parole, en alternat). Navigateur et iPhone validés le 09/12 (voir Talkback) ; accès distant par TURN à valider ([phase 73](../findings/phase73-nouvelle-architecture.md)) |
+
 ## 2. Audio
 
 | État | Fonctionnalité | Objectif |
@@ -43,13 +44,12 @@ fiable, performante, modulaire et simple à installer.
 | État | Fonctionnalité | Objectif |
 |---|---|---|
 | ⬜ | Dashboard | Centraliser les informations |
-| 💡 | Refaire le readme | Mettre à jour le fichier README avec les informations actuelles sur le projet et les fonctionnalités implémentées |
-| 💡 | Mettre à jour la documentation | Refaire tous les fichiers de documentation pour refléter les informations actuelles sur le projet et les fonctionnalités implémentées |
+| 🧪 | Refaire le readme | README réécrit (présentation, schéma, démarrage rapide, lien vers le wiki) ; relecture par l'utilisateur à faire |
+| 🧪 | Mettre à jour la documentation | Wiki dans `docs/` (accueil, installation, utilisation HA, accès distant, Frigate, dépannage, fonctionnement, pont, tests) ; guides redondants fusionnés. Copie vers le wiki GitHub et relecture par l'utilisateur à faire |
 | 💡 | Vérification du changement d'heure | S'assurer que le système gère correctement les changements d'heure et que les événements et statistiques sont correctement horodatés |
-|    | pouvoir zommer                                   |                                                                                                                                      |
-|    | probleme de fleche en mode plein ecrant en mode paysage                                                                                                                                                                                          |                                                                                                                                      |
-|    | rearange le block de camere pour quil se mettre un a coté de lautre si y'a la place mais 2 max par ligne                                                                                                                                                                                                                                                  |                                                                                                                                      |
-|    |                                                                                                                                                                                                                                                                                                                                                           |                                                                                                                                      |
+| 💡 | Zoom | Pouvoir zoomer dans l'image de la caméra |
+| 💡 | Flèches en plein écran paysage | Corriger le problème de flèche en mode plein écran en orientation paysage |
+| 💡 | Disposition des caméras | Placer les blocs caméra côte à côte quand la place le permet, deux par ligne au maximum |
 
 ## Règles de suivi
 

@@ -1,7 +1,24 @@
-# Tests
+# Tests et développement
 
-Aucun compte Netvue ni caméra réelle n'est nécessaire : tout repose sur le
-simulateur synthétique ci-dessous, des ports éphémères et des réseaux isolés.
+Cette page explique comment compiler, tester et contribuer. Aucun compte
+Netvue ni caméra réelle n'est nécessaire : tout repose sur le simulateur
+synthétique ci-dessous, des ports éphémères et des réseaux isolés. Ces tests
+ne prouvent ni la compatibilité matérielle ni la stabilité prolongée ;
+expurger les journaux avant de les partager.
+
+## Démarrer
+
+Go 1.26+ et, pour l'intégration HA, Python ≥ 3.14.2 (ou Docker). Depuis la
+racine :
+
+```sh
+go build ./cmd/netvue-bridge
+go test ./...
+```
+
+Organisation du code : [Fonctionnement](./fonctionnement.md). Règles de
+contribution (ordre REUSE → REPLACE → SIMPLIFY → IMPLEMENT, tests,
+protocole, sécurité) : [AGENTS.md](../AGENTS.md).
 
 | Catégorie | Emplacement | Outils requis |
 |---|---|---|
@@ -38,8 +55,26 @@ go test ./internal/netvue -run='^$' -fuzz='^FuzzParseDatagram$' -fuzztime=30s
 
 ```sh
 python -m pip install -r tests/requirements-homeassistant.txt   # Python ≥ 3.14.2
-python -m pytest tests/ha tests/test_home_assistant_integration.py tests/test_home_assistant_webrtc.py -q
+python -m pytest tests/ha tests/test_home_assistant_integration.py -q
 ```
+
+Sans environnement Python local, utiliser l'image HA de la CI (Home Assistant
+et ses dépendances déjà installés) :
+
+```sh
+cat > /tmp/Dockerfile.netvue-ha <<'DOCKERFILE'
+FROM ghcr.io/home-assistant/home-assistant:2026.11.2
+RUN pip install --no-cache-dir pytest==9.2.0 ruff==0.14.6
+DOCKERFILE
+docker build -t netvue-ha-test -f /tmp/Dockerfile.netvue-ha /tmp
+docker run --rm --network none -v "$PWD:/repo" -w /repo \
+  -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python netvue-ha-test \
+  -m pytest -q -p no:cacheprovider tests/ha tests/test_home_assistant_integration.py \
+  tests/test_portainer_config.py
+```
+
+`--network none` garantit qu'aucun test ne sort de la machine ; les tests
+n'écoutent que sur la boucle locale du conteneur.
 
 `tests/ha/harness.py` démarre un vrai `HomeAssistant` par test (dossier
 temporaire, aucun listener, aucun accès à une HA de production) avec un faux
@@ -48,9 +83,11 @@ gestionnaire HTTP local. C'est l'unique système de fixtures.
 exige `homeassistant==2026.2.3` et échoue à l'import avec 2026.11.2. À
 réévaluer à chaque montée de version HA.
 
-Couverture : config flow manuelle, découverte LAN, validation, options,
-entités, image caméra, disponibilité, panne du gestionnaire, rechargement,
-suppression, direct et micro laissés au go2rtc de HA avec le TURN du pont, migration des anciennes options, diagnostics (capteurs).
+Couverture : entrée Netvue Bridge et TURN, ajout de caméra (découverte LAN,
+saisie), reconfiguration, validation, entités, image caméra, disponibilité,
+panne du gestionnaire, rechargement, suppression, réconciliation avec le pont,
+direct et micro laissés au go2rtc de HA avec le TURN du pont, migration des
+entrées antérieures à la 0.6.0, Frigate, diagnostics.
 
 ## Simulateur Netvue
 
@@ -112,6 +149,14 @@ go test -race -run '^TestManagerEndurance' -count=10 ./internal/manager
   Les erreurs restent bloquantes et le fuzzing long conserve sa durée.
 - Tests E2E : la sortie du simulateur et du bridge est incluse dans le log.
 
+## Docker et déploiement
+
+`Dockerfile` construit l'image du pont ; `.dockerignore` limite le contexte
+aux sources Go requises. `tests/test_portainer_config.py` protège les
+principaux réglages de sécurité de la stack (pont et Frigate). Le rendu de la
+stack sans déploiement est décrit dans
+[Installation](./installation.md#versions-et-vérification).
+
 ## Ce que vérifie la CI
 
 [ci.yml](../.github/workflows/ci.yml), jobs parallèles : `go` (test, race, vet,
@@ -126,3 +171,9 @@ si tous les fichiers modifiés sont sous `docs/`, `findings/` ou `README.md`.
 Tout autre changement, ainsi que chaque push sur `main` et lancement manuel,
 conserve la validation complète avant publication. Les tests Go et HA rapides
 restent exécutés sur chaque PR.
+
+## Voir aussi
+
+- [Pont Go : commandes et API](./bridge.md)
+- [Fonctionnement](./fonctionnement.md)
+- [Accueil du wiki](./README.md)

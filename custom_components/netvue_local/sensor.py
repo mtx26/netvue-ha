@@ -7,7 +7,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .bridge_api import CameraHealth
-from .coordinator import CameraData, NetvueCoordinator, NetvueEntity
+from .coordinator import CameraData, NetvueEntity
+
+PARALLEL_UPDATES = 0
 
 
 _DIAGNOSTIC_OPTIONS = [
@@ -33,39 +35,35 @@ _DIAGNOSTIC_OPTIONS = [
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    async_add_entities([
-        NetvueSessionSensor(entry, entry.runtime_data),
-        NetvueDiagnosticSensor(entry, entry.runtime_data),
-        NetvueFrameRateSensor(entry, entry.runtime_data),
-        NetvueBitrateSensor(entry, entry.runtime_data),
-        NetvueResolutionSensor(entry, entry.runtime_data),
-    ])
+    coordinator = entry.runtime_data
+    for subentry_id in coordinator.cameras:
+        async_add_entities([
+            NetvueSessionSensor(coordinator, subentry_id, "session"),
+            NetvueDiagnosticSensor(coordinator, subentry_id, "diagnostic"),
+            NetvueFrameRateSensor(coordinator, subentry_id, "frame_rate"),
+            NetvueBitrateSensor(coordinator, subentry_id, "bitrate"),
+            NetvueResolutionSensor(coordinator, subentry_id, "resolution"),
+        ], config_subentry_id=subentry_id)
 
 
 class NetvueSessionSensor(NetvueEntity, SensorEntity):
-    _attr_has_entity_name = True
     _attr_translation_key = "session"
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_options = ["supervising", "stopping", "stopped", "failed"]
 
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_session"
-
     @property
     def available(self) -> bool:
-        return (super().available and self.coordinator.data is not None
-                and self.coordinator.data.session is not None)
+        return super().available and self.data is not None and self.data.session is not None
 
     @property
     def native_value(self) -> str | None:
-        data = self.coordinator.data
+        data = self.data
         return data.session.state if data and data.session else None
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
-        data = self.coordinator.data
+        data = self.data
         if data and data.session and data.session.error:
             return {"error": data.session.error}
         return {}
@@ -74,28 +72,23 @@ class NetvueSessionSensor(NetvueEntity, SensorEntity):
 class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
     """Translate bridge/session status into a concise, actionable diagnosis."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "diagnostic"
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_options = _DIAGNOSTIC_OPTIONS
 
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_diagnostic"
-
     @property
     def available(self) -> bool:
-        return super().available and self.coordinator.data is not None
+        return super().available and self.data is not None
 
     @property
     def native_value(self) -> str | None:
-        data = self.coordinator.data
+        data = self.data
         return _diagnostic_state(data) if data is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        data = self.coordinator.data
+        data = self.data
         if data is None:
             return {}
         attributes: dict[str, object] = {}
@@ -127,17 +120,9 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
 class _VideoSensor(NetvueEntity, SensorEntity):
     """Main stream measurement from the bridge health; unavailable without it."""
 
-    _attr_has_entity_name = True
-    _key: str
-
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_translation_key = self._key
-        self._attr_unique_id = f"{entry.entry_id}_{self._key}"
-
     @property
     def _health(self) -> CameraHealth | None:
-        data = self.coordinator.data
+        data = self.data
         return data.session.health if data and data.session else None
 
     @property
@@ -146,7 +131,7 @@ class _VideoSensor(NetvueEntity, SensorEntity):
 
 
 class NetvueFrameRateSensor(_VideoSensor):
-    _key = "frame_rate"
+    _attr_translation_key = "frame_rate"
     _attr_native_unit_of_measurement = "fps"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 1
@@ -157,7 +142,7 @@ class NetvueFrameRateSensor(_VideoSensor):
 
 
 class NetvueBitrateSensor(_VideoSensor):
-    _key = "bitrate"
+    _attr_translation_key = "bitrate"
     _attr_device_class = SensorDeviceClass.DATA_RATE
     _attr_native_unit_of_measurement = UnitOfDataRate.KILOBITS_PER_SECOND
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -173,7 +158,7 @@ class NetvueBitrateSensor(_VideoSensor):
 
 
 class NetvueResolutionSensor(_VideoSensor):
-    _key = "resolution"
+    _attr_translation_key = "resolution"
 
     @property
     def available(self) -> bool:

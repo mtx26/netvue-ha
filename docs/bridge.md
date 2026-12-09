@@ -1,166 +1,155 @@
 # Pont Netvue Go
 
-Une instance Go gère plusieurs caméras ; `netvue_local` reste l'interface
-Home Assistant. Pour Docker/Portainer, image GHCR et précautions avant
-déploiement, voir le [guide dédié](../deployment/go-portainer.md).
+Référence du programme `netvue-bridge` : commandes, API HTTP et limites
+vidéo. Pour l'installer, voir [Installation](./installation.md) ; pour
+comprendre son rôle, [Fonctionnement](./fonctionnement.md).
 
-## Prérequis et tests
+## Compiler et tester
 
-Go 1.26+. Le pont sert lui-même ses flux en RTSP. Les tests unitaires ne
-nécessitent ni caméra, ni compte. Depuis la racine :
+Go 1.26+, depuis la racine :
 
 ```sh
-go test ./...
-go test -race ./...
-go vet ./...
 go build ./cmd/netvue-bridge
+go test ./...
 ```
 
-Le test vidéo de bout en bout fabrique un flux, le sert sur loopback et le lit
-avec FFmpeg. Sous PowerShell, adapter les chemins locaux :
+Stratégie de tests complète : [Tests et développement](./testing.md). Aucun
+test ne doit recevoir l'adresse d'une caméra réelle.
 
-```powershell
-$env:NETVUE_TEST_FFMPEG = "C:\tools\ffmpeg.exe"
-$env:NETVUE_TEST_FFPROBE = "C:\tools\ffprobe.exe"
-go test -run 'PublicationDecodesWithFFmpeg' -v ./internal/netvue
-```
+## Commandes
 
-Le test A/V vérifie également les pistes H.264 et AAC avec FFprobe lorsque
-`NETVUE_TEST_FFPROBE` est défini ; la CI le définit systématiquement.
-
-Les autres tests de transport utilisent des réponses fabriquées ou un pair
-local. Aucun test ne doit recevoir l'adresse d'une caméra réelle.
-
-## Commandes et limites d'exécution
-
-`test` effectue une session bornée ; `run` supervise jusqu'à l'arrêt ; ces deux
-commandes servent le flux à l'adresse `--rtsp`. `serve` expose le gestionnaire
-HTTP, sert toutes les caméras sur `127.0.0.1:8554` et démarre, pour chaque
-caméra ajoutée par HA, une session principale et une session de sous-flux. Les trois réutilisent le même moteur. **L'ajout ou la
-réconciliation HA lance découverte LAN, login et demande de flux réels**.
-Les prérequis sont indiqués dans le [guide d'installation](../deployment/go-portainer.md).
+| Commande | Usage |
+|---|---|
+| `serve` | Production : API HTTP, serveur RTSP `127.0.0.1:8554`, deux sessions par caméra ajoutée par HA |
+| `run` | Une caméra supervisée jusqu'à Ctrl+C ou SIGTERM, servie à l'adresse `--rtsp` |
+| `test` | Session bornée par `--duration` (obligatoire, positive) |
+| `talk` | Expérimental : session bornée qui envoie un fichier AAC au haut-parleur |
 
 ```text
+netvue-bridge serve --source 192.168.10.10 --listen 127.0.0.1:8765
 netvue-bridge test --source 192.168.10.10 --camera 192.168.10.20 \
   --rtsp rtsp://127.0.0.1:8560/netvue_test --duration 15s
 netvue-bridge run --source 192.168.10.10 --camera 192.168.10.20 \
   --rtsp rtsp://127.0.0.1:8560/netvue_test
-netvue-bridge serve --source 192.168.10.10
-```
-
-Adresses d'exemple ; `test`, `run` et `talk` servent le flux sur le port
-donné, qui ne doit pas être celui d'un `serve` en cours (8554). `test` exige
-une durée positive explicite sans plafond maximal ; sa durée inclut
-découverte, authentification et établissement de publication. Le démarrage vidéo a une échéance absolue de
-5 s, non repoussée par les commandes seules. `run` continue jusqu'à Ctrl+C ou
-SIGTERM. Il réessaie séquentiellement les erreurs récupérables après 2, 4, 8,
-16 puis 30 s maximum ; après 5 min de fonctionnement, le délai revient à 2 s.
-Il n'y a pas de plafond global de durée ou de tentatives. Refus
-d'authentification, configuration invalide et erreur critique arrêtent le
-programme. Une session est active par commande `run` ; `serve` permet une
-session/superviseur par caméra, en parallèle. L'annulation ferme les connexions
-Netvue et RTSP.
-
-Les valeurs exactes de découverte, LOGIN, LIVE, watchdog, backoff, WebRTC,
-talkback, audio et TURN sont centralisées dans
-[Connexions Netvue, délais et reconnexions](./netvue-connections-and-reconnection.md).
-
-En cas d'arrêt, l'API et les journaux distinguent protocole, trame média,
-traitement H.264, connexion et publication, avec une étape et une raison
-prédéfinies lorsque disponibles. Les erreurs récupérables produisent un
-avertissement avant chaque tentative avec son délai ; l'état HA reste
-`supervising` pendant ces reprises. Les erreurs de protocole ou de trame
-restent fatales et nécessitent une reprise explicite : ne pas les ignorer
-ou les réessayer indéfiniment sans preuve de leur caractère transitoire.
-Les diagnostics ne contiennent ni données brutes ni erreur système reçue ;
-l'adresse IPv4 de la caméra figure cependant dans les journaux.
-L'URL servie exige hôte loopback, port explicite et chemin ; RTSP utilise
-TCP. Le pont n'écrit ni vidéo ni clé sur disque et ne journalise pas la clé
-reçue à la découverte. Le login Netvue observé n'est pas chiffré : la clé
-locale envoyée peut être vue sur le LAN ; sa réutilisabilité est inconnue.
-Utiliser un réseau de confiance (détails : [protocole](./netvue-protocol.md)).
-
-## Talkback expérimental
-
-`talk` ouvre une session A/V bornée et envoie un fichier AAC-LC/ADTS :
-
-```text
 netvue-bridge talk --source 192.168.10.10 --camera 192.168.10.20 \
   --rtsp rtsp://127.0.0.1:8560/netvue_test --duration 30s \
   --audio clip.aac --delay 5s
 ```
 
-Le fichier doit correspondre à la fréquence et aux canaux annoncés par la
-caméra et durer au plus 30 s. La durée de session doit dépasser la durée du
-fichier et le délai. L'émission démarre après publication vidéo ; la réception
-se poursuit ensuite jusqu'à la fin de la session. Cette commande ouvre sa
-propre connexion : éviter une session concurrente, qui peut perturber un flux
-existant. La lecture effective par le haut-parleur n'est pas encore confirmée.
-Ce mode ne fournit pas de microphone Home Assistant.
+- `--source` : IPv4 locale du nœud sur le réseau des caméras (interface de
+  découverte).
+- `test`, `run` et `talk` contactent une **caméra réelle** : à n'utiliser
+  qu'avec autorisation, jamais en parallèle d'un `serve` qui gère la même
+  caméra, et sur un autre port que 8554. L'URL `--rtsp` exige un hôte loopback,
+  un port explicite et un chemin.
+- La durée de `test` inclut découverte, authentification et publication ; le
+  démarrage vidéo a une échéance absolue de 5 s.
+- `run` réessaie les erreurs récupérables après 2, 4, 8, 16 puis 30 s au plus
+  (retour à 2 s après 5 min stables), sans plafond ; refus d'authentification,
+  configuration invalide et erreur critique arrêtent le programme.
+- `talk` : fichier AAC-LC/ADTS de 30 s au plus, à la fréquence et aux canaux
+  annoncés par la caméra ; la durée de session doit dépasser fichier et délai.
+  Il ouvre sa propre connexion caméra ; la restitution sur le haut-parleur par
+  cette commande n'est pas confirmée. Le micro de HA passe par le backchannel
+  de `serve`, pas par `talk`.
 
-## API et fonctionnement HA
+Variable d'environnement de `serve` : `NETVUE_SUB_STREAM=0` désactive le
+sous-flux `_sd` (utilisé par le scénario E2E de la CI). Les variables
+`NETVUE_CLOUDFLARE_TURN_KEY_ID` et `NETVUE_CLOUDFLARE_TURN_API_TOKEN` existent
+mais Home Assistant écrase ces réglages à chaque démarrage : configurer TURN
+dans HA.
 
-`serve` écoute `127.0.0.1:8765` (API) et sert les flux en RTSP sur
-`127.0.0.1:8554`, comme une caméra IP : un lecteur qui demande le backchannel
-ONVIF peut envoyer le micro en Opus sur le flux principal. Frigate lit ces flux
-pour la détection et l'enregistrement.
-Chaque caméra a deux sessions : le flux principal en 1080p
-sur `<stream_name>` (direct, enregistrement Frigate, audio, talkback) et un sous-flux
-360p sans audio sur `<stream_name>_sd`, lu par Frigate pour la détection. Un nom finissant
-par `_sd` est refusé. Le sous-flux est supervisé à part : son arrêt n'affecte
-pas le flux principal, et le pont retente le
-sous-flux chaque minute après une erreur définitive
-([phase 73](../findings/phase73-nouvelle-architecture.md)). L'API
-JSON fournit :
+## API HTTP (`serve`)
 
-- `GET /api/v1/status` et `GET /api/v1/cameras/{host}` ; `health.frame_rate`
-  donne la cadence vidéo publiée (sous 3, images-clés seules),
-  `health.bitrate_kbps` le débit vidéo reçu, `health.width` et `health.height`
-  la résolution du flux principal
-- `POST /api/v1/discovery` : une diffusion UDP sur le sous-réseau de
-  l'interface `--source`, puis `{ "cameras": [{ "host": "..." }] }`
-- `POST /api/v1/cameras` avec `{host, stream_name}`
-- `POST /api/v1/cameras/{host}/start` ou `/stop`
-- `DELETE /api/v1/cameras/{host}`
-- `GET /api/v1/webrtc/ice` : identifiants TURN temporaires (Cloudflare) pour HA
-- `GET` et `PUT /api/v1/webrtc/config` : réglages TURN, gardés en mémoire ; HA
-  les conserve et les renvoie à chaque démarrage du pont
+Écoute sur `--listen` (`127.0.0.1:8765` dans la stack), JSON, sans
+authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 
-L'ajout est idempotent, les noms de flux uniques et l'URL RTSP renvoyée par
-le gestionnaire. L'API n'a pas d'authentification distincte ; tout processus
-du réseau hôte peut l'appeler. Ne pas publier l'API ni RTSP. HA doit partager
-le réseau host du nœud. Sa configuration est persistante, la liste Go
-volatile : HA réajoute une entrée absente après redémarrage du pont, mais ne
-relance pas implicitement une entrée déjà présente, même arrêtée ou en échec.
-La suppression HA arrête et retire la session. Le guide
-[d'intégration HA](../custom_components/netvue_local/README.md) décrit les
-entités et erreurs de configuration.
+| Méthode et chemin | Rôle |
+|---|---|
+| `GET /api/v1/status` | `{"cameras": [...]}` : état de toutes les caméras |
+| `GET /api/v1/cameras/{host}` | État d'une caméra (404 si absente) |
+| `POST /api/v1/cameras` | Ajoute `{host, stream_name}` et démarre ; idempotent (202 si ajoutée, 200 si déjà présente) |
+| `POST /api/v1/cameras/{host}/start` | Relance une session arrêtée ou en échec |
+| `POST /api/v1/cameras/{host}/stop` | Arrête la session sans la retirer |
+| `DELETE /api/v1/cameras/{host}` | Arrête et retire la caméra (404 si absente) |
+| `POST /api/v1/discovery` | Diffusion UDP sur le réseau de `--source`, 2 s d'écoute ; `{"cameras": [{"host": "…"}]}` ; 409 si une recherche est déjà en cours |
+| `GET /api/v1/webrtc/config` | Réglages TURN : `enabled`, `key_id`, `token_configured` (jamais le jeton) |
+| `PUT /api/v1/webrtc/config` | Modifie `enabled`, `key_id`, `api_token` (en mémoire seulement) |
+| `GET /api/v1/webrtc/ice` | Identifiants TURN temporaires : 200 `{ice_servers, expires_in}`, 204 si TURN désactivé, 503 si Cloudflare ne répond pas |
 
-La découverte est déclenchée explicitement depuis HA ; elle attend deux
-secondes, filtre les réponses compatibles avec le protocole Go et ne renvoie
-que les adresses. Une liste vide n'indique pas nécessairement l'absence de
-caméras : le broadcast peut être filtré ou le modèle non pris en charge.
-Une seule recherche est exécutée à la fois. La saisie manuelle reste possible.
-La découverte n'ouvre pas de session vidéo ; la sélection et la configuration
-de la caméra déclenchent ensuite le fonctionnement normal du pont.
+État d'une caméra :
+
+```json
+{
+  "host": "192.168.10.20",
+  "stream_name": "netvue_192_168_10_20",
+  "rtsp_url": "rtsp://127.0.0.1:8554/netvue_192_168_10_20",
+  "state": "supervising",
+  "error": "…seulement en échec…",
+  "connection_port": 5555,
+  "metadata": {"serial_number": "…", "firmware_version": "…",
+               "wifi_ssid": "…", "wifi_signal_level": 0,
+               "capabilities": {"audio": true}},
+  "health": {"state": "connected", "last_frame_at": "…",
+             "frame_rate": 12.5, "bitrate_kbps": 900,
+             "width": 1920, "height": 1080,
+             "reconnection_count": 0, "downtime_seconds": 0,
+             "last_error": "…"}
+}
+```
+
+`state` vaut `supervising`, `stopping`, `stopped` ou `failed` ;
+`health.state` vaut `connected`, `degraded`, `reconnecting`, `unavailable` ou
+`recovered`. Les champs `metadata`, `health`, `connection_port`, `error` et
+`last_error` sont facultatifs. Erreurs : 400 requête invalide, 404 inconnue,
+409 conflit, 503 gestionnaire arrêté, avec `{"error": "…"}`.
+
+Un nom de flux est unique et ne peut pas finir par `_sd`. Le statut ne
+montre pas le sous-flux : son arrêt n'apparaît que dans le journal du pont.
+
+## Serveur RTSP
+
+`127.0.0.1:8554`, TCP, comme une caméra IP :
+
+- `/<stream_name>` : H.264 1080p, son, et backchannel ONVIF Opus offert aux
+  lecteurs qui le demandent (seulement si la caméra a du son) ;
+- `/<stream_name>_sd` : H.264 360p, vidéo seule ;
+- 404 pour un chemin inconnu ; aucune publication acceptée.
+
+Au démarrage, le pont attend jusqu'à 30 s que le port 8554 se libère.
+
+## Diagnostics et journaux
+
+Les erreurs distinguent protocole, trame média, traitement H.264, connexion et
+publication, avec une étape et une raison prédéfinies. Chaque nouvel essai
+récupérable est précédé d'un avertissement indiquant le délai. Les erreurs de
+protocole ou de trame restent fatales : ne pas les réessayer indéfiniment sans
+preuve qu'elles sont passagères. Les journaux ne contiennent ni données
+brutes, ni clé caméra, ni erreur système reçue ; ils contiennent l'IPv4 des
+caméras.
 
 ## Limites vidéo
 
 - Démarrage après SPS, PPS et IDR. Le SPS est vérifié avant et après
-  recadrage avec calculs bornés. En cas de changement de paramètres, la
+  recadrage, avec calculs bornés. En cas de changement de paramètres, la
   publication reste ouverte et la vidéo attend l'IDR suivant avec les
   nouveaux SPS/PPS ; l'audio continue. Plusieurs SPS/PPS contradictoires dans
-  une même unité d'accès sont rejetés. Ce comportement a été validé
-  synthétiquement avec FFmpeg et lors d'un changement réel 640×360 vers
-  1920×1080 (alors à travers MediaMTX).
-- Annex B, SPS et limites de résolution sont vérifiés ; chaque image n'est
-  pas décodée en production. B-frames et fragments répartis sur plusieurs
+  une même unité d'accès sont rejetés. Validé synthétiquement avec FFmpeg et
+  lors d'un changement réel 640×360 → 1920×1080 (alors via MediaMTX).
+- Annex B, SPS et limites de résolution sont vérifiés ; les images ne sont pas
+  décodées en production. B-frames et fragments répartis sur plusieurs
   paquets restent non vérifiés.
 - L'horloge RTP accepte le wrap naturel 32 bits. Timestamp dupliqué, retour
-  arrière ou saut supérieur à 10 s : incrément de 1 ms (90 ticks), sans
-  inférer la cadence. Les données brutes de l'anomalie historique manquent ;
-  cela garantit l'ordre de sortie, pas la continuité temporelle réelle.
-  Un DTS non monotone a été signalé par FFmpeg lors du changement de
-  résolution réel ; son origine reste à établir.
-- Caméra 1, autonomie sans cloud, stabilité prolongée et déploiement réel ne
-  sont pas établis par les tests synthétiques.
+  arrière ou saut de plus de 10 s : incrément de 1 ms (90 ticks), sans
+  inférer la cadence. Cela garantit l'ordre de sortie, pas la continuité
+  temporelle réelle. Un DTS non monotone signalé par FFmpeg lors du changement
+  de résolution réel reste d'origine inconnue.
+- La stabilité prolongée et la compatibilité d'autres modèles ne sont pas
+  établies par les tests synthétiques.
+
+## Voir aussi
+
+- [Fonctionnement](./fonctionnement.md)
+- [Connexions et reconnexions](./netvue-connections-and-reconnection.md)
+- [Protocole LAN Netvue](./netvue-protocol.md)
+- [Tests et développement](./testing.md)

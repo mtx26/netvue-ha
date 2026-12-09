@@ -11,18 +11,19 @@ import logging
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
 
-from .rtsp import stream_url_from_name
+from .const import CONF_HOST
+from .rtsp import stream_name_for_host, stream_url_from_name
 
 _LOGGER = logging.getLogger(__name__)
 
 FRIGATE_DOMAIN = "frigate"
 REQUEST_TIMEOUT = 10
-# Entry data flag: the camera was added to Frigate or found there.
+# Camera subentry flag: the camera was added to Frigate or found there.
 CONF_FRIGATE_OFFERED = "frigate_offered"
 
 
@@ -80,9 +81,11 @@ def _uses_stream(config: dict, stream_name: str) -> bool:
     return any(_bridge_path(source) in paths for source in sources)
 
 
-async def async_add_to_frigate(hass: HomeAssistant, entry: ConfigEntry, stream_name: str) -> None:
+async def async_add_to_frigate(
+    hass: HomeAssistant, entry: ConfigEntry, camera: ConfigSubentry
+) -> None:
     """Add the camera to Frigate if Frigate is installed and does not read its stream yet."""
-    if entry.data.get(CONF_FRIGATE_OFFERED):
+    if camera.data.get(CONF_FRIGATE_OFFERED):
         return
     # shortcut: with several Frigate servers, only the first one gets the cameras.
     frigate = next(iter(hass.config_entries.async_entries(
@@ -90,8 +93,9 @@ async def async_add_to_frigate(hass: HomeAssistant, entry: ConfigEntry, stream_n
     url = frigate and str(frigate.data.get("url") or "").rstrip("/")
     if not url:
         return
+    stream_name = stream_name_for_host(camera.data[CONF_HOST])
     stream_url = stream_url_from_name(stream_name)
-    name = slugify(entry.title) or stream_name
+    name = slugify(camera.title) or stream_name
     session = async_get_clientsession(hass)
     created = False
 
@@ -105,8 +109,11 @@ async def async_add_to_frigate(hass: HomeAssistant, entry: ConfigEntry, stream_n
             return data
 
     def offered() -> None:
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_FRIGATE_OFFERED: True})
+        # The camera may have been removed or changed during the requests.
+        current = entry.subentries.get(camera.subentry_id)
+        if current is not None and current.data[CONF_HOST] == camera.data[CONF_HOST]:
+            hass.config_entries.async_update_subentry(
+                entry, current, data={**current.data, CONF_FRIGATE_OFFERED: True})
 
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT):
@@ -122,7 +129,7 @@ async def async_add_to_frigate(hass: HomeAssistant, entry: ConfigEntry, stream_n
             await request("PUT", "config/set", json={
                 "requires_restart": 1,
                 "update_topic": f"config/cameras/{name}/add",
-                "config_data": {"cameras": {name: frigate_camera(entry.title, name, stream_url)}},
+                "config_data": {"cameras": {name: frigate_camera(camera.title, name, stream_url)}},
             })
             created = True
             sources = go2rtc_sources(name, stream_url)
@@ -135,17 +142,17 @@ async def async_add_to_frigate(hass: HomeAssistant, entry: ConfigEntry, stream_n
         if created:
             _LOGGER.warning(
                 "Camera %s was added to Frigate as %s, but not its go2rtc stream (%s); "
-                "add the stream in Frigate's configuration", entry.title, name, exc,
+                "add the stream in Frigate's configuration", camera.title, name, exc,
             )
         else:
             # Frigate's internal port needs no login; its authenticated port is refused.
             _LOGGER.warning(
                 "Camera %s was not added to Frigate (%s); add it with Frigate's camera wizard",
-                entry.title, exc,
+                camera.title, exc,
             )
             return
     else:
-        _LOGGER.info("Camera %s added to Frigate as %s", entry.title, name)
+        _LOGGER.info("Camera %s added to Frigate as %s", camera.title, name)
     offered()
     # The Frigate integration creates the entities of the new camera on reload.
     hass.config_entries.async_schedule_reload(frigate.entry_id)

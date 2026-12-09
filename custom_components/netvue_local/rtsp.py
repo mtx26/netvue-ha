@@ -21,6 +21,10 @@ def stream_name_for_host(host: str) -> str:
     return "netvue_" + address.replace(".", "_")
 
 
+def stream_url_for_host(host: str) -> str:
+    return stream_url_from_name(stream_name_for_host(host))
+
+
 def validate_host(value: str) -> str:
     address = ipaddress.IPv4Address(value)
     if not any(address in network for network in _PRIVATE_NETWORKS):

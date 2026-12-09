@@ -1,64 +1,33 @@
-"""Loopback API client for the Netvue Bridge session manager."""
+"""Client of the Netvue Bridge's loopback API.
+
+Adding and deleting a camera are idempotent on the bridge; the coordinator
+reconciles the bridge with the configured cameras at each update, so a lost or
+late request is corrected at the next one.
+"""
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.parse import quote
-from weakref import WeakValueDictionary
 
 from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN
-from .rtsp import stream_url_from_name, validate_host
+from .rtsp import stream_name_for_host, stream_url_from_name, validate_host
 
 API_URL = "http://127.0.0.1:8765/api/v1"
 REQUEST_TIMEOUT = 5
 DISCOVERY_TIMEOUT = 30
 
 
-async def async_get_webrtc_config(hass: HomeAssistant) -> dict:
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.get(f"{API_URL}/webrtc/config") as response:
-                if response.status != 200:
-                    raise BridgeError(f"Bridge returned HTTP {response.status}")
-                try:
-                    data = await response.json()
-                except (ValueError, ClientError) as exc:
-                    raise BridgeError("Bridge returned invalid settings") from exc
-                if not isinstance(data, dict):
-                    raise BridgeError("Bridge returned invalid settings")
-                return data
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot read local bridge settings") from exc
-
-
-async def async_set_webrtc_config(
-    hass: HomeAssistant, *, enabled: bool, key_id: str, api_token: str | None = None
-) -> None:
-    data = {
-        "enabled": enabled,
-        "key_id": key_id,
-    }
-    if api_token is not None:
-        data["api_token"] = api_token
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            async with session.put(f"{API_URL}/webrtc/config", json=data) as response:
-                if response.status != 200:
-                    raise BridgeError(f"Bridge returned HTTP {response.status}")
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot update local bridge settings") from exc
-
-
 class BridgeError(Exception):
-    """The local bridge could not accept the requested camera session."""
+    """The bridge is unreachable, refused the request or answered unexpectedly."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -72,27 +41,48 @@ class CameraMetadata:
     wifi_signal_level: int | None = None
 
 
-class SessionStatus(NamedTuple):
-    state: str
-    error: str | None
-    metadata: CameraMetadata | None = None
-    connection_port: int | None = None
-    health: "CameraHealth | None" = None
-
-
 class CameraHealth(NamedTuple):
     state: str
     last_frame_at: str | None
     reconnection_count: int
     downtime_seconds: float
     last_error: str | None
-    # Published frames per second; under 3, keyframes only. Absent from older bridges.
+    # Published frames per second; under 3, keyframes only.
     frame_rate: float = 0.0
     # Received video bitrate (None from older bridges) and published resolution
     # (zero before the first SPS).
     bitrate_kbps: float | None = None
     width: int = 0
     height: int = 0
+
+
+class SessionStatus(NamedTuple):
+    state: str
+    error: str | None
+    metadata: CameraMetadata | None = None
+    connection_port: int | None = None
+    health: CameraHealth | None = None
+
+
+async def async_request(
+    hass: HomeAssistant, method: str, path: str, *,
+    ok: tuple[int, ...] = (200,), timeout: float = REQUEST_TIMEOUT, **kwargs,
+) -> tuple[int, Any]:
+    """Return the status and JSON body (None without one) of an accepted response."""
+    session = async_get_clientsession(hass)
+    try:
+        async with asyncio.timeout(timeout):
+            async with session.request(method, f"{API_URL}/{path}", **kwargs) as response:
+                if response.status not in ok:
+                    raise BridgeError(f"Bridge returned HTTP {response.status}", response.status)
+                if response.content_type != "application/json":
+                    return response.status, None
+                try:
+                    return response.status, await response.json()
+                except (ValueError, ClientError) as exc:
+                    raise BridgeError("Bridge returned invalid JSON") from exc
+    except (ClientError, TimeoutError) as exc:
+        raise BridgeError("Cannot reach the Netvue bridge") from exc
 
 
 def _camera_metadata(data) -> CameraMetadata | None:
@@ -116,67 +106,39 @@ def _camera_metadata(data) -> CameraMetadata | None:
     )
 
 
-async def async_discover_cameras(hass: HomeAssistant) -> list[str]:
-    """Request a discovery scan from the bridge, without starting sessions."""
-    session = async_get_clientsession(hass)
-    try:
-        async with asyncio.timeout(DISCOVERY_TIMEOUT):
-            async with session.post(f"{API_URL}/discovery") as response:
-                if response.status != 200:
-                    raise BridgeError(f"Bridge returned HTTP {response.status}")
-                try:
-                    data = await response.json()
-                except (ValueError, ClientError) as exc:
-                    raise BridgeError("Bridge returned invalid discovery JSON") from exc
-    except (ClientError, TimeoutError) as exc:
-        raise BridgeError("Cannot reach the local bridge manager") from exc
-
-    if not isinstance(data, dict) or not isinstance(data.get("cameras"), list):
-        raise BridgeError("Bridge returned invalid discovery results")
-    hosts = []
-    seen = set()
-    for camera in data["cameras"]:
-        if not isinstance(camera, dict) or not isinstance(camera.get("host"), str):
-            raise BridgeError("Bridge returned invalid discovery results")
-        try:
-            host = validate_host(camera["host"])
-        except ValueError as exc:
-            raise BridgeError("Bridge returned invalid discovery results") from exc
-        if host not in seen:
-            seen.add(host)
-            hosts.append(host)
-    return hosts
+def _camera_health(health) -> CameraHealth | None:
+    if health is None:
+        return None
+    if not isinstance(health, dict):
+        raise BridgeError("Bridge returned invalid camera health")
+    frame_rate, bitrate = health.get("frame_rate", 0.0), health.get("bitrate_kbps")
+    width, height = health.get("width", 0), health.get("height", 0)
+    if (health.get("state") not in (
+                "connected", "degraded", "reconnecting", "unavailable", "recovered"
+            )
+            or (health.get("last_frame_at") is not None
+                and not isinstance(health["last_frame_at"], str))
+            or type(health.get("reconnection_count")) is not int
+            or health["reconnection_count"] < 0
+            or type(health.get("downtime_seconds")) not in (int, float)
+            or not math.isfinite(health["downtime_seconds"])
+            or health["downtime_seconds"] < 0
+            or (health.get("last_error") is not None
+                and not isinstance(health["last_error"], str))
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                   for value in (frame_rate, 0 if bitrate is None else bitrate))
+            or any(type(value) is not int or value < 0 for value in (width, height))):
+        raise BridgeError("Bridge returned invalid camera health")
+    return CameraHealth(
+        health["state"], health.get("last_frame_at"), health["reconnection_count"],
+        health["downtime_seconds"], health.get("last_error"), float(frame_rate),
+        None if bitrate is None else float(bitrate), width, height,
+    )
 
 
-class _CameraState:
-    def __init__(self) -> None:
-        self.lock = asyncio.Lock()
-        self.generation = 0
-        self.delete_uncertain = False
-        self.add_uncertain = False
-
-
-def _camera_state(hass: HomeAssistant, host: str) -> _CameraState:
-    states = hass.data.setdefault(f"{DOMAIN}_camera_states", WeakValueDictionary())
-    state = states.get(host)
-    if state is None:
-        state = states[host] = _CameraState()
-    return state
-
-
-def _retain_uncertain_state(hass: HomeAssistant, host: str, state: _CameraState) -> None:
-    uncertain = hass.data.setdefault(f"{DOMAIN}_uncertain_camera_states", {})
-    if state.add_uncertain or state.delete_uncertain:
-        uncertain[host] = state
-    else:
-        uncertain.pop(host, None)
-
-
-async def _camera_response(response, host: str, stream_name: str) -> SessionStatus:
-    try:
-        data = await response.json()
-    except (ValueError, ClientError) as exc:
-        raise BridgeError("Bridge returned invalid camera JSON") from exc
+def parse_camera(data, host: str) -> SessionStatus:
+    """Session of one bridge camera, checked against the stream HA expects."""
+    stream_name = stream_name_for_host(host)
     if (not isinstance(data, dict) or data.get("host") != host
             or data.get("stream_name") != stream_name
             or data.get("rtsp_url") != stream_url_from_name(stream_name)
@@ -184,134 +146,65 @@ async def _camera_response(response, host: str, stream_name: str) -> SessionStat
             or ("error" in data and not isinstance(data["error"], str))):
         raise BridgeError("Bridge returned inconsistent camera settings")
     port = data.get("connection_port")
-    health = data.get("health")
-    if health is not None:
-        if not isinstance(health, dict):
-            raise BridgeError("Bridge returned invalid camera health")
-        frame_rate, bitrate = health.get("frame_rate", 0.0), health.get("bitrate_kbps")
-        width, height = health.get("width", 0), health.get("height", 0)
-        if (health.get("state") not in (
-                    "connected", "degraded", "reconnecting", "unavailable", "recovered"
-                )
-                or (health.get("last_frame_at") is not None
-                    and not isinstance(health["last_frame_at"], str))
-                or type(health.get("reconnection_count")) is not int
-                or health["reconnection_count"] < 0
-                or type(health.get("downtime_seconds")) not in (int, float)
-                or not math.isfinite(health["downtime_seconds"])
-                or health["downtime_seconds"] < 0
-                or (health.get("last_error") is not None
-                    and not isinstance(health["last_error"], str))
-                or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
-                       for value in (frame_rate, 0 if bitrate is None else bitrate))
-                or any(type(value) is not int or value < 0 for value in (width, height))):
-            raise BridgeError("Bridge returned invalid camera health")
-        health = CameraHealth(
-            health["state"], health.get("last_frame_at"), health["reconnection_count"],
-            health["downtime_seconds"], health.get("last_error"), float(frame_rate),
-            None if bitrate is None else float(bitrate), width, height,
-        )
     return SessionStatus(
         data["state"], data.get("error"), _camera_metadata(data.get("metadata")),
-        port if type(port) is int and 1 <= port <= 65535 else None, health,
+        port if type(port) is int and 1 <= port <= 65535 else None,
+        _camera_health(data.get("health")),
     )
 
 
-class ManagedCamera:
-    """Reconcile one HA entry, without restarting an existing manager entry."""
-
-    def __init__(
-        self, hass: HomeAssistant, host: str, stream_name: str,
-        on_added: Callable[[], None] | None = None,
-    ) -> None:
-        self.hass = hass
-        self.host = host
-        self.stream_name = stream_name
-        self._on_added = on_added
-        self._state = _camera_state(hass, host)
-        self._state.generation += 1
-        self._generation = self._state.generation
-
-    async def async_reconcile(self) -> SessionStatus | None:
-        state = self._state
-        async with state.lock:
-            if self._generation != state.generation:
-                return
-            if state.add_uncertain:
-                raise BridgeError("Camera creation outcome is uncertain; manual recovery required")
-            session = async_get_clientsession(self.hass)
-            try:
-                async with asyncio.timeout(REQUEST_TIMEOUT):
-                    async with session.get(
-                        f"{API_URL}/cameras/{quote(self.host, safe='.')}"
-                    ) as response:
-                        if response.status == 200:
-                            return await _camera_response(response, self.host, self.stream_name)
-                        if response.status != 404:
-                            raise BridgeError(f"Bridge returned HTTP {response.status}")
-                    if state.delete_uncertain:
-                        raise BridgeError("Camera deletion outcome is uncertain; retry removal")
-                    # A newer coordinator may replace this entry while GET is in flight.
-                    if self._generation != state.generation:
-                        return
-                    state.add_uncertain = True
-                    _retain_uncertain_state(self.hass, self.host, state)
-                    async with session.post(
-                        f"{API_URL}/cameras",
-                        json={"host": self.host, "stream_name": self.stream_name},
-                    ) as response:
-                        if response.status not in (200, 202):
-                            if response.status in (400, 409, 503):
-                                # These responses are issued before insertion.
-                                state.add_uncertain = False
-                                _retain_uncertain_state(self.hass, self.host, state)
-                            raise BridgeError(f"Bridge returned HTTP {response.status}")
-                        result = await _camera_response(response, self.host, self.stream_name)
-                        state.add_uncertain = False
-                        _retain_uncertain_state(self.hass, self.host, state)
-                        if self._on_added is not None:
-                            self._on_added()
-                        return result
-            except (ClientError, TimeoutError) as exc:
-                raise BridgeError("Cannot reach the local bridge manager") from exc
-
-    async def async_start(self) -> SessionStatus:
-        state = self._state
-        async with state.lock:
-            if self._generation != state.generation:
-                raise BridgeError("Camera entry has been removed or replaced")
-            if state.add_uncertain or state.delete_uncertain:
-                raise BridgeError("Camera operation outcome is uncertain; manual recovery required")
-            session = async_get_clientsession(self.hass)
-            try:
-                async with asyncio.timeout(REQUEST_TIMEOUT):
-                    async with session.post(
-                        f"{API_URL}/cameras/{quote(self.host, safe='.')}/start"
-                    ) as response:
-                        if response.status not in (200, 202):
-                            raise BridgeError(f"Bridge returned HTTP {response.status}")
-                        return await _camera_response(response, self.host, self.stream_name)
-            except (ClientError, TimeoutError) as exc:
-                raise BridgeError("Cannot reach the local bridge manager") from exc
+async def async_get_cameras(hass: HomeAssistant) -> dict[str, dict]:
+    """Cameras of the bridge, by host (raw, parsed by parse_camera)."""
+    _, data = await async_request(hass, "GET", "status")
+    cameras = data.get("cameras") if isinstance(data, dict) else None
+    if not isinstance(cameras, list) or not all(
+            isinstance(camera, dict) and isinstance(camera.get("host"), str)
+            for camera in cameras):
+        raise BridgeError("Bridge returned an invalid status")
+    return {camera["host"]: camera for camera in cameras}
 
 
-async def async_stop_camera(hass: HomeAssistant, host: str) -> None:
-    state = _camera_state(hass, host)
-    async with state.lock:
-        if state.add_uncertain:
-            raise BridgeError("Camera creation outcome is uncertain; manual recovery required")
-        state.delete_uncertain = True
-        _retain_uncertain_state(hass, host, state)
-        session = async_get_clientsession(hass)
+async def async_add_camera(hass: HomeAssistant, host: str) -> SessionStatus:
+    """Start the camera's session; an existing session is returned unchanged."""
+    _, data = await async_request(
+        hass, "POST", "cameras", ok=(200, 202),
+        json={"host": host, "stream_name": stream_name_for_host(host)},
+    )
+    return parse_camera(data, host)
+
+
+async def async_start_camera(hass: HomeAssistant, host: str) -> SessionStatus:
+    """Restart a stopped or failed session."""
+    _, data = await async_request(
+        hass, "POST", f"cameras/{quote(host, safe='.')}/start", ok=(200, 202))
+    return parse_camera(data, host)
+
+
+async def async_delete_camera(hass: HomeAssistant, host: str) -> None:
+    """Stop and forget the camera's session; an absent camera is not an error."""
+    await async_request(hass, "DELETE", f"cameras/{quote(host, safe='.')}", ok=(200, 404))
+
+
+async def async_set_turn(hass: HomeAssistant, key_id: str, api_token: str) -> None:
+    """Send the TURN settings, which the bridge keeps in memory only."""
+    await async_request(hass, "PUT", "webrtc/config", json={
+        "enabled": bool(key_id and api_token), "key_id": key_id, "api_token": api_token,
+    })
+
+
+async def async_discover_cameras(hass: HomeAssistant) -> list[str]:
+    """Ask the bridge for a LAN discovery scan; no session is started."""
+    _, data = await async_request(hass, "POST", "discovery", timeout=DISCOVERY_TIMEOUT)
+    if not isinstance(data, dict) or not isinstance(data.get("cameras"), list):
+        raise BridgeError("Bridge returned invalid discovery results")
+    hosts = []
+    for camera in data["cameras"]:
+        if not isinstance(camera, dict) or not isinstance(camera.get("host"), str):
+            raise BridgeError("Bridge returned invalid discovery results")
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with session.delete(
-                    f"{API_URL}/cameras/{quote(host, safe='.')}"
-                ) as response:
-                    if response.status not in (200, 404):
-                        raise BridgeError(f"Bridge returned HTTP {response.status}")
-        except (ClientError, TimeoutError) as exc:
-            raise BridgeError("Cannot reach the local bridge manager") from exc
-        state.delete_uncertain = False
-        _retain_uncertain_state(hass, host, state)
-        state.generation += 1
+            host = validate_host(camera["host"])
+        except ValueError as exc:
+            raise BridgeError("Bridge returned invalid discovery results") from exc
+        if host not in hosts:
+            hosts.append(host)
+    return hosts

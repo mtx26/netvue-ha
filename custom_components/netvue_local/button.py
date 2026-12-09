@@ -7,36 +7,39 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .bridge_api import BridgeError
-from .coordinator import NetvueCoordinator, NetvueEntity
+from .bridge_api import BridgeError, async_start_camera
+from .const import DOMAIN
+from .coordinator import NetvueEntity
+
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    async_add_entities([NetvueRestartButton(entry, entry.runtime_data)])
+    coordinator = entry.runtime_data
+    for subentry_id in coordinator.cameras:
+        async_add_entities([NetvueRestartButton(coordinator, subentry_id, "restart")],
+                           config_subentry_id=subentry_id)
 
 
 class NetvueRestartButton(NetvueEntity, ButtonEntity):
-    _attr_has_entity_name = True
     _attr_translation_key = "restart_session"
     _attr_device_class = ButtonDeviceClass.RESTART
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, entry: ConfigEntry, coordinator: NetvueCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_restart"
-
     @property
     def available(self) -> bool:
-        data = self.coordinator.data
+        data = self.data
         return (super().available and data is not None and data.session is not None
                 and data.session.state in ("failed", "stopped"))
 
     async def async_press(self) -> None:
         try:
-            await self.coordinator.camera.async_start()
+            await async_start_camera(self.hass, self.host)
         except BridgeError as exc:
-            raise HomeAssistantError(f"Unable to restart the bridge session: {exc}") from exc
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="restart_failed",
+                translation_placeholders={"error": str(exc)},
+            ) from exc
         await self.coordinator.async_request_refresh()
-

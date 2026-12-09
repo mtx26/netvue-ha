@@ -1,10 +1,13 @@
 """Adding Netvue cameras to Frigate, against a fake Frigate API."""
 
+from types import MappingProxyType
 from unittest.mock import patch
 
 from aiohttp import web
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigSubentry
 
+from custom_components.netvue_local.frigate import async_add_to_frigate
 from harness import STREAM_NAME, HassTestCase, _free_port
 
 STREAM_URL = f"rtsp://127.0.0.1:8554/{STREAM_NAME}"
@@ -44,8 +47,17 @@ class FrigateTests(HassTestCase):
         await self.frigate.start()
         self.addAsyncCleanup(self.frigate._runner.cleanup)
         self.reloads = []
+        schedule_reload = config_entries.ConfigEntries.async_schedule_reload
+
+        def record_frigate_reload(manager, entry_id):
+            # Frigate is not installed here: its reloads are only recorded.
+            if manager.async_get_entry(entry_id).domain == "frigate":
+                self.reloads.append(entry_id)
+            else:
+                schedule_reload(manager, entry_id)
+
         reload = patch.object(config_entries.ConfigEntries, "async_schedule_reload",
-                              lambda _self, entry_id: self.reloads.append(entry_id))
+                              record_frigate_reload)
         reload.start()
         self.addCleanup(reload.stop)
 
@@ -59,6 +71,10 @@ class FrigateTests(HassTestCase):
         await self.hass.config_entries.async_add(entry)
         await self.hass.async_block_till_done()
         return entry
+
+    async def remove(self, cam):
+        self.hass.config_entries.async_remove_subentry(cam.entry, cam.id)
+        await self.hass.async_block_till_done()
 
     def changes(self):
         return [item for item in self.frigate.requests if item[0] != "GET"]
@@ -109,11 +125,11 @@ class FrigateTests(HassTestCase):
                 self.frigate.requests.clear()
                 # Under another name, through a go2rtc restream.
                 self.frigate.config["go2rtc"]["streams"] = {"porch": [source]}
-                entry = await self.create_entry(name="Garage")
+                cam = await self.create_entry(name="Garage")
                 self.assertEqual(self.changes(), [])
                 self.assertEqual(self.reloads, [])
-                self.assertTrue(entry.data["frigate_offered"])
-                await self.hass.config_entries.async_remove(entry.entry_id)
+                self.assertTrue(cam.entry.subentries[cam.id].data["frigate_offered"])
+                await self.remove(cam)
 
     async def test_name_taken_in_frigate_is_not_overwritten(self):
         await self.add_frigate_entry()
@@ -123,27 +139,38 @@ class FrigateTests(HassTestCase):
             with self.subTest(config=config):
                 self.frigate.config = config
                 with self.assertLogs("custom_components.netvue_local", "WARNING") as logs:
-                    entry = await self.create_entry(name="Garage")
+                    cam = await self.create_entry(name="Garage")
                 self.assertIn("already named garage", logs.output[0])
                 self.assertEqual(self.changes(), [])
-                self.assertIs(entry.state, config_entries.ConfigEntryState.LOADED)
+                self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
                 # Not offered: retried at the next load.
-                self.assertNotIn("frigate_offered", entry.data)
-                await self.hass.config_entries.async_remove(entry.entry_id)
+                self.assertNotIn("frigate_offered", cam.entry.subentries[cam.id].data)
+                await self.remove(cam)
+
+    async def test_camera_removed_while_frigate_answers_is_left_removed(self):
+        await self.add_frigate_entry()
+        self.frigate.config["go2rtc"]["streams"] = {"porch": [STREAM_URL]}
+        cam = await self.create_entry()
+        camera = cam.entry.subentries[cam.id]
+        await self.remove(cam)
+        await async_add_to_frigate(self.hass, cam.entry, ConfigSubentry(
+            data=MappingProxyType({"host": camera.data["host"]}), subentry_type="camera",
+            title=camera.title, unique_id=camera.unique_id, subentry_id=cam.id))
+        self.assertEqual(cam.entry.subentries, {})
 
     async def test_refusing_frigate_does_not_block_the_camera(self):
         await self.add_frigate_entry()
         self.frigate.status = 401
         with self.assertLogs("custom_components.netvue_local", "WARNING") as logs:
-            entry = await self.create_entry()
+            cam = await self.create_entry()
         self.assertIn("HTTP 401", logs.output[0])
-        self.assertIs(entry.state, config_entries.ConfigEntryState.LOADED)
+        self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
         self.assertEqual(self.reloads, [])
 
     async def test_without_enabled_frigate_nothing_is_requested(self):
         frigate = await self.add_frigate_entry()
         await self.hass.config_entries.async_set_disabled_by(
             frigate.entry_id, config_entries.ConfigEntryDisabler.USER)
-        entry = await self.create_entry()
+        cam = await self.create_entry()
         self.assertEqual(self.frigate.requests, [])
-        self.assertIs(entry.state, config_entries.ConfigEntryState.LOADED)
+        self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)

@@ -1,5 +1,7 @@
 # Délais de connexion et reconnexion Netvue
 
+> Référence développeur — voir l'[accueil du wiki](./README.md).
+
 Référence concise des règles utilisées par le pont Go. Ce sont des limites
 d'implémentation, sauf indication contraire.
 
@@ -81,7 +83,7 @@ L'API expose séparément `health` : `connected` après publication vidéo,
 `degraded` après 10 s sans image publiée, `reconnecting` pendant les essais,
 `unavailable` après trois échecs consécutifs ou une erreur fatale, et
 `recovered` pendant 35 s après la reprise. La dégradation ne ferme pas la
-session. La carte HA affiche la reconnexion lorsque le diagnostic est connu.
+session. Le capteur **Diagnostic caméra** de HA affiche la reconnexion.
 
 La dernière image publiée est échantillonnée au plus une fois par seconde.
 Le compteur compte les sessions récupérables échouées, pas les connexions
@@ -126,25 +128,19 @@ de go2rtc. go2rtc relaie le micro au backchannel RTSP du pont.
 
 | Élément (backchannel du pont) | Valeur |
 |---|---:|
-| Ouverture de la parole | premier paquet micro |
-| Fermeture après silence | 1 s sans paquet |
+| Ouverture de la parole | 200 ms de voix (10 trames de 20 ms distinctes) |
+| Fermeture après silence | 1 s sans trame de voix distincte |
 | Parole continue maximale | 60 s |
 | Locuteurs simultanés par caméra | 1 |
 
-Après la borne de 60 s ou une erreur, le locuteur reste muet jusqu'à une pause
-de 1 s. Aucune erreur de parole ne coupe la vidéo.
+Un micro coupé dans le navigateur répète la même trame de silence : elle
+compte comme du silence. Après la borne de 60 s ou une erreur, le locuteur
+reste muet jusqu'à une pause de 1 s. Aucune erreur de parole ne coupe la
+vidéo.
 
-La carte réessaie sa connexion avec un nouvel identifiant : 1, 2, 4, 8, 16 puis
-30 s, avec une variation aléatoire. Les essais continuent au maximum de 30 s
-tant que la carte est active ; les erreurs classées fatales (`not_found`,
-`unknown_command`, `unauthorized`) exigent une reprise manuelle. Les erreurs
-WebRTC de HA sont réessayées : go2rtc peut encore démarrer.
-
-Un échec d’envoi de candidat ICE ferme la négociation courante et suit cette
-même classification de reprise. Le watchdog vidéo de la carte utilise
-`totalVideoFrames - droppedVideoFrames` lorsque le navigateur expose ces
-compteurs ; sinon il retombe sur `currentTime`, qui peut aussi avancer pendant
-que seul l’audio progresse.
+Les reprises WebRTC de la carte maison ont disparu avec elle en 0.5.0
+([archive](../archive/ha-cards/README.md)) : celles du lecteur natif sont
+celles de Home Assistant.
 
 ## TURN et HTTP
 
@@ -156,13 +152,9 @@ que seul l’audio progresse.
 | Validité minimum au démarrage | 10 min |
 | Timeout API TURN | 3 s |
 | Timeout HTTP HA courant | 5 s |
-| Timeout ouverture WebRTC HA | 20 s |
-| Attente de réponse SDP dans la carte | 25 s |
 | Timeout découverte HA | 30 s |
 | Timeout sonde RTSP HA | 4 s |
-| Timeout événements HA | 35 s |
-| Mise à jour coordinateur HA | 30 s |
-| Rafraîchissement TURN HA | 60 s |
+| Mise à jour coordinateur HA (état, TURN, sonde RTSP) | 30 s |
 
 Sans au moins 10 min de validité TURN, aucune nouvelle paire ne reçoit ces
 credentials.

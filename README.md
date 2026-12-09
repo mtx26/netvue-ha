@@ -1,42 +1,44 @@
 # Netvue Bridge
 
-Passerelle locale Netvue LAN → H.264/RTSP → Home Assistant. Une application
-Go gère plusieurs caméras et les sert en RTSP comme des caméras IP standard
-(micro par backchannel ONVIF) ; l'intégration HA Python
-conserve la configuration et pilote l'API locale.
+Utiliser des caméras **Netvue** (Vigil) en local, sans cloud, dans **Home
+Assistant** et **Frigate** : direct, son, micro, détection et enregistrement.
 
-## Installation
-
-Suivre le [guide Docker/Portainer](deployment/go-portainer.md). Le dépôt GitHub
-doit être public pour installer Netvue Local avec HACS ; l'image GHCR doit
-également être publique pour que Portainer la télécharge sans authentification.
-
-## Développement
-
-Go 1.26+ ; depuis la racine :
-
-```sh
-go test ./...
-go test -race ./...
-go vet ./...
-go build ./cmd/netvue-bridge
+```text
+Caméras Netvue ──(LAN, protocole Netvue)──► Pont Go netvue-bridge
+                                             │ RTSP 127.0.0.1:8554 (1080p + son + micro, 360p _sd)
+                                             │ API  127.0.0.1:8765 (pilotée par HA)
+                       ┌─────────────────────┴──────────────────────┐
+                       ▼                                            ▼
+     Home Assistant (intégration Netvue Local,            Frigate (détection,
+     lecteur natif via son go2rtc, micro)                 enregistrement, relecture)
 ```
 
-Voir le [guide du pont](docs/bridge.md), les
-[tests et outils de développement](docs/development.md),
-l'[architecture](docs/architecture.md), le [protocole observé](docs/netvue-protocol.md)
-et la [roadmap](docs/roadmap.md).
+Le pont se comporte comme une caméra IP RTSP standard ; l'intégration
+**Netvue Local** ajoute les caméras, expose leur état et fournit le relais
+TURN pour l'accès distant.
 
-## Organisation et limites
+## Démarrage rapide
 
-`cmd/netvue-bridge/` : commandes ; `internal/netvue/` : protocole et vidéo ;
-`internal/manager/` : sessions multi-caméra et API ; `custom_components/` :
-intégration HA ; `deployment/` : stack (pont et Frigate) ; `tests/` : tests
-synthétiques.
-`findings/`, `input/`, `tools/` et les captures peuvent contenir des données
-privées et sont ignorés par Git.
+1. Dans Portainer, déployer [deployment/go-stack.yaml](deployment/go-stack.yaml)
+   avec `NETVUE_NODE` (nœud de HA) et `NETVUE_SOURCE` (IPv4 LAN du nœud).
+2. Dans HACS, ajouter le dépôt `https://github.com/mtx26/netvue-ha`
+   (catégorie Intégration), installer **Netvue Local**, redémarrer HA.
+3. **Paramètres → Appareils et services → Ajouter une intégration → Netvue
+   Local** (clé TURN facultative).
+4. Sur la page de l'intégration, **Ajouter une caméra** : choisir une caméra
+   trouvée sur le LAN ou saisir son IPv4.
 
-Les tests synthétiques ne prouvent ni compatibilité universelle ni stabilité
-prolongée. L'API et RTSP sont accessibles aux processus partageant le réseau
-hôte ; le protocole Netvue observé n'est pas chiffré. Utiliser un LAN de
-confiance et ne jamais exposer les services.
+Guide détaillé : [Installation](docs/installation.md).
+
+## Documentation
+
+Tout est dans le **[wiki](docs/README.md)** : installation, utilisation dans
+Home Assistant, accès distant, Frigate, dépannage, fonctionnement, pont Go,
+tests et protocole.
+
+## Sécurité
+
+L'API et le RTSP du pont écoutent sur `127.0.0.1` sans authentification et le
+protocole Netvue observé n'est pas chiffré : utiliser un LAN de confiance et ne
+jamais exposer ces ports. Les tests synthétiques ne prouvent ni la
+compatibilité avec tous les modèles ni la stabilité prolongée.

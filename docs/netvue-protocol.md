@@ -1,5 +1,7 @@
 # Protocole LAN Netvue : faits et limites
 
+> Référence développeur — voir l'[accueil du wiki](./README.md).
+
 Synthèse des preuves du code Android analysé et des tests
 autorisés antérieurs. Ce n'est ni une spécification fabricant ni une garantie
 de compatibilité. Le code actif est `internal/netvue/`; les analyses

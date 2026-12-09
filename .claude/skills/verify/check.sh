@@ -108,7 +108,7 @@ if has ha || has deploy; then
       xdist=()
       "$py" -c 'import xdist' >/dev/null 2>&1 && xdist=(-n 4)
       step "pytest HA${xdist[*]:+ (${xdist[*]})}" "$py" -m pytest -q --show-capture=no --disable-warnings "${xdist[@]}" tests/ha \
-        tests/test_home_assistant_integration.py tests/test_home_assistant_webrtc.py tests/test_ha_go_e2e_synthetic.py
+        tests/test_home_assistant_integration.py tests/test_ha_go_e2e_synthetic.py
     fi
     has deploy && step "Portainer stack config" "$py" -m pytest -q tests/test_portainer_config.py
   else

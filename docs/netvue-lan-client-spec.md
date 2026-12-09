@@ -1,5 +1,7 @@
 # Spécification de reconstruction du client LAN
 
+> Référence développeur — voir l'[accueil du wiki](./README.md).
+
 ## Objectif et limites
 
 Ce document permet de reconstruire un client **LAN classique** capable de
@@ -24,8 +26,8 @@ Trois niveaux de preuve sont employés :
 
 Le détail des preuves se trouve dans la
 [spécification protocolaire](../docs/netvue-protocol.md) et les
-[phases 40](./phase40-analyse-protocole-lan.md) et
-[41](./phase41-detail-protocole-lan.md). Les chemins `decompiled/` cités
+[phases 40](../findings/phase40-analyse-protocole-lan.md) et
+[41](../findings/phase41-detail-protocole-lan.md). Les chemins `decompiled/` cités
 ci-dessous sont des artefacts locaux ignorés par Git ; ils ne sont pas un SDK
 publié ni une API stable.
 
@@ -352,20 +354,22 @@ séquence, sans les décoder comme Opus ni modifier l'horloge audio. Ce cas est
 couvert synthétiquement ; les paquets vides sans bourrage restent rejetés.
 
 Choix Go : le micro arrive par le backchannel RTSP du pont (voir
-[architecture](./architecture.md)) ; le talkback s'ouvre au premier paquet et
-se ferme après 1 s sans paquet ou 60 s de parole continue. Le Netvue est traité
-en half-duplex applicatif (son de la caméra coupé localement par la carte
-pendant l'émission) ; le
-full-duplex Netvue n'est ni démontré ni supporté. La commande `P=3` est la
-seule attestée par l'APK ; sa restitution au haut-parleur n'est pas confirmée
-sur matériel réel. Une seule émission microphone est admise par caméra ;
+[fonctionnement](./fonctionnement.md)) ; le talkback s'ouvre après 200 ms de
+voix et se ferme après 1 s sans voix ou 60 s de parole continue. La caméra
+annonce une parole en alternat (`canTalk` sans `canTwoWay`) et, en réel, coupe
+son micro pendant l'émission ; le full-duplex Netvue n'est ni démontré ni
+supporté. La commande `P=3` est la seule attestée par l'APK ; la restitution
+au haut-parleur est confirmée sur caméra réelle depuis décembre 2026 (micro du
+lecteur HA, navigateur et iPhone, par le backchannel RTSP du pont). Une seule
+émission microphone est admise par caméra ;
 une reconnexion invalide l'ancienne session. Sérialiser toutes les écritures
 sur la socket.
 
 **Preuve réelle historique :** sept trames ADTS synthétiques ont été écrites
-sur TCP après sélection audio ; aucun son au haut-parleur n'a été confirmé.
+sur TCP après sélection audio ; aucun son au haut-parleur n'avait alors été
+confirmé (il l'a été ensuite, voir ci-dessus).
 Cela ne démontre ni l'acceptation du format, ni son caractère identique au
-flux Android. La [phase 43](./phase43-microphone-ha.md) indique en outre que
+flux Android. La [phase 43](../findings/phase43-microphone-ha.md) indique en outre que
 son test média FFmpeg a été ignoré dans l'environnement de cette phase.
 
 ## 9. Arrêt, délais et concurrence
