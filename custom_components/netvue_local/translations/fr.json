@@ -88,6 +88,9 @@
       },
       "camera_unavailable": {
         "name": "Caméra indisponible"
+      },
+      "detection_unavailable": {
+        "name": "Détection Frigate indisponible"
       }
     },
     "sensor": {

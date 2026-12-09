@@ -59,10 +59,10 @@ attend 30 s qu'il se libère puis échoue. Supprimer les anciens services (voir
 
 ### Authentification refusée
 
-La caméra a refusé le login local. C'est un échec définitif : le pont ne
-réessaie pas. Vérifier qu'il s'agit bien d'une caméra Netvue compatible à
-cette adresse (une autre machine a pu reprendre l'IPv4), puis **Redémarrer la
-session**. Fixer l'IPv4 des caméras dans le routeur évite ce cas.
+La caméra a refusé le login local. Le pont réessaie toutes les minutes.
+Vérifier qu'il s'agit bien d'une caméra Netvue compatible à cette adresse (une
+autre machine a pu reprendre l'IPv4), puis **Redémarrer la session** pour ne
+pas attendre. Fixer l'IPv4 des caméras dans le routeur évite ce cas.
 
 ### Connexion impossible, reconnexions en boucle
 
@@ -88,8 +88,17 @@ tentatives en cours** ou **Connexion à la caméra impossible**.
 
 La session est `supervising` mais le flux RTSP n'annonce pas de vidéo H.264 :
 démarrage en cours (moins de 15 s), ou caméra qui n'envoie pas de vidéo.
-Lire le journal du pont. Si l'échec devient définitif (**Flux vidéo interrompu
-ou pas prêt**), corriger puis **Redémarrer la session**.
+Lire le journal du pont. Si la session passe en échec (**Flux vidéo
+interrompu ou pas prêt**), le pont la relance chaque minute ; corriger puis
+**Redémarrer la session** pour ne pas attendre.
+
+### Détection Frigate indisponible
+
+Le sous-flux `_sd` ne reçoit plus d'images : Frigate ne détecte plus rien et
+n'envoie plus d'alertes, même si le direct fonctionne. La caméra refuse
+souvent une deuxième session (application Netvue ouverte, limite de
+sessions). Le pont réessaie toutes les minutes ; la cause est dans l'attribut
+`sub_stream.error` du statut du pont et dans son journal.
 
 ### Le lecteur n'a pas d'image
 

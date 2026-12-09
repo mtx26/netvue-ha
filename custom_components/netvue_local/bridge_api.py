@@ -62,6 +62,9 @@ class SessionStatus(NamedTuple):
     metadata: CameraMetadata | None = None
     connection_port: int | None = None
     health: CameraHealth | None = None
+    # SD stream Frigate detects on: connecting, connected or unavailable; None
+    # when the bridge runs without it (or predates it).
+    sub_stream: str | None = None
 
 
 async def async_request(
@@ -150,7 +153,13 @@ def parse_camera(data, host: str) -> SessionStatus:
         data["state"], data.get("error"), _camera_metadata(data.get("metadata")),
         port if type(port) is int and 1 <= port <= 65535 else None,
         _camera_health(data.get("health")),
+        _sub_stream_state(data.get("sub_stream")),
     )
+
+
+def _sub_stream_state(data) -> str | None:
+    state = data.get("state") if isinstance(data, dict) else None
+    return state if state in ("connecting", "connected", "unavailable") else None
 
 
 async def async_get_cameras(hass: HomeAssistant) -> dict[str, dict]:

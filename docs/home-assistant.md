@@ -52,12 +52,13 @@ alors l'adresse.
 | *(nom de la caméra)* | Caméra | Direct, son et micro par le go2rtc de HA ; image instantanée |
 | Flux RTSP H.264 disponible | Capteur binaire | `on` quand le flux RTSP du pont annonce une vidéo H.264 |
 | Caméra indisponible | Capteur binaire (problème) | `on` quand ce flux n'est pas disponible : pratique pour les alertes |
+| Détection Frigate indisponible | Capteur binaire (problème) | `on` quand le sous-flux `_sd`, sur lequel Frigate détecte, ne reçoit plus d'images ; inconnu sans sous-flux |
 | État de la session | Capteur (diagnostic) | `supervising`, `stopping`, `stopped`, `failed` ; attribut `error` en cas d'échec |
 | Diagnostic caméra | Capteur (diagnostic) | Cause lisible, voir ci-dessous |
 | Images par seconde | Capteur | Cadence publiée du flux principal ; sous 3, images-clés seules |
 | Débit vidéo | Capteur | kbit/s reçus de la caméra |
 | Résolution | Capteur | Par exemple `1920×1080` ; indisponible avant la première image |
-| Redémarrer la session | Bouton (configuration) | Actif seulement si la session est arrêtée ou en échec |
+| Redémarrer la session | Bouton (configuration) | Actif seulement si la session est arrêtée ou en échec (le pont la relance de lui-même chaque minute) |
 
 Pour le petit badge 80×80 à côté du nom, l'image entière est inscrite sur fond
 noir, sans déformation ; les autres captures ne sont pas modifiées. Sans
@@ -90,8 +91,8 @@ brut, **unité inconnue** ; les caméras testées annoncent 0) et `capabilities`
 (`audio`, `flip`, `light`, `sd_card` ; une capacité absente est inconnue, pas
 fausse). Ces valeurs ne sont pas journalisées.
 
-Après un échec définitif, corriger la cause puis appuyer sur **Redémarrer la
-session** : le pont ne relance jamais seul une session en échec. Voir
+Après un échec, le pont relance la session toutes les minutes ; corriger la
+cause puis appuyer sur **Redémarrer la session** pour ne pas attendre. Voir
 [Dépannage](./depannage.md).
 
 ### Fiche appareil

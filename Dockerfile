@@ -16,9 +16,15 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
       > /etc/apt/sources.list \
     && apt-get -o Acquire::Check-Valid-Until=false update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 10001 -g 10001 /data
 COPY --from=build /out/netvue-bridge /netvue-bridge
 LABEL org.opencontainers.image.source="https://github.com/mtx26/netvue-ha"
 USER 10001:10001
+# A new volume on /data takes this owner: the saved cameras (NETVUE_CAMERAS_FILE).
+VOLUME /data
+# start-period covers the 30 s wait for the RTSP port during a stack update.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD ["/netvue-bridge", "healthcheck"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/netvue-bridge"]

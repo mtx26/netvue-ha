@@ -31,7 +31,8 @@ SERVER = {"urls": ["turns:turn.cloudflare.com:443?transport=tcp"],
 TURN = {"enabled": True, "key_id": "synthetic-key", "api_token": "synthetic-secret",
         "token_configured": True}
 TURN_OFF = {"enabled": False, "key_id": "", "api_token": "", "token_configured": False}
-ENTITY_SUFFIXES = [("binary_sensor", "_rtsp"), ("binary_sensor", "_unavailable"),
+ENTITY_SUFFIXES = [("binary_sensor", "_detection"), ("binary_sensor", "_rtsp"),
+                   ("binary_sensor", "_unavailable"),
                    ("button", "_restart"), ("camera", ""),
                    ("sensor", "_bitrate"), ("sensor", "_diagnostic"), ("sensor", "_frame_rate"),
                    ("sensor", "_resolution"), ("sensor", "_session")]
@@ -290,6 +291,22 @@ class EntityTests(HassTestCase):
         self.assertNotEqual(self.state(cam, "camera").state, "unavailable")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "healthy")
 
+    async def test_a_lost_sub_stream_reports_frigate_detection_unavailable(self):
+        cam = await self.create_entry()
+        detection = self.entity_id(cam, "binary_sensor", "detection")
+        # Without a sub-stream (older bridge or NETVUE_SUB_STREAM=0) nothing is claimed.
+        self.assertEqual(self.hass.states.get(detection).state, "unknown")
+        camera = self.bridge.cameras["192.168.10.2"]
+        for sub_stream, expected in (("connected", "off"), ("unavailable", "on"),
+                                     ("connecting", "off")):
+            camera["sub_stream"] = {"state": sub_stream}
+            await self.refresh()
+            self.assertEqual(self.hass.states.get(detection).state, expected, sub_stream)
+        # The main stream and its camera are unaffected.
+        camera["sub_stream"] = {"state": "unavailable", "error": "Camera refused the session"}
+        await self.refresh()
+        self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
+
     async def test_bridge_outage_is_logged_once_and_does_not_hide_a_live_stream(self):
         cam = await self.create_entry()
         await self.bridge.stop()
@@ -395,7 +412,7 @@ class LifecycleTests(HassTestCase):
         self.assertEqual(cam.entry.state, ConfigEntryState.LOADED)
         self.assertEqual(self.entity_id(cam, "camera"), before)
         self.assertEqual(len(er.async_entries_for_config_entry(
-            er.async_get(self.hass), cam.entry.entry_id)), 9)
+            er.async_get(self.hass), cam.entry.entry_id)), 10)
         self.assertFalse([r for r in self.bridge.requests if "/cameras" in r[1]])
         self.assertTrue(await self.hass.config_entries.async_unload(cam.entry.entry_id))
         self.assertEqual(list(self.bridge.cameras), [HOST])

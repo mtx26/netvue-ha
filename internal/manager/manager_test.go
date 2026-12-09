@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,11 +129,12 @@ func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
 	t.Cleanup(func() { subStreamRetryDelay = previous })
 	started, stopped := make(chan string, 1), make(chan struct{})
 	attempts := 0
-	manager.runSubStream = func(ctx context.Context, _, _, rtspURL string) error {
+	manager.runSubStream = func(ctx context.Context, _, _, rtspURL string, observe func(netvue.SessionEvent)) error {
 		if attempts++; attempts == 1 {
 			// An error the supervisor does not retry must not end the sub-stream for good.
 			return netvue.ErrProtocol
 		}
+		observe(netvue.SessionEvent{FrameAt: time.Now()})
 		started <- rtspURL
 		<-ctx.Done()
 		close(stopped)
@@ -147,8 +150,10 @@ func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
 	if url := <-started; url != camera.RTSPURL+"_sd" {
 		t.Fatalf("sub-stream URL = %q", url)
 	}
-	if current, _ := manager.Camera(camera.Host); current.State != stateSupervising {
-		t.Fatalf("sub-stream failure changed the camera state to %q", current.State)
+	if current, _ := manager.Camera(camera.Host); current.State != stateSupervising ||
+		current.SubStream == nil || current.SubStream.State != "connected" || current.SubStream.Error != "" {
+		t.Fatalf("after a sub-stream failure and a frame: state %q, sub-stream %+v",
+			current.State, current.SubStream)
 	}
 	if _, err := manager.StopCamera(context.Background(), camera.Host); err != nil {
 		t.Fatal(err)
@@ -157,6 +162,115 @@ func TestCameraSubStreamRunsAndStopsWithTheCamera(t *testing.T) {
 	case <-stopped:
 	default:
 		t.Fatal("camera reported stopped while its sub-stream was still running")
+	}
+}
+
+func TestSubStreamFailureIsReported(t *testing.T) {
+	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return nil
+	})
+	// Unbuffered: the camera is checked before the sub-stream fails.
+	failed := make(chan struct{})
+	manager.runSubStream = func(ctx context.Context, _, _, _ string, observe func(netvue.SessionEvent)) error {
+		<-failed
+		observe(netvue.SessionEvent{Error: "Camera refused the session"})
+		failed <- struct{}{}
+		<-ctx.Done()
+		return nil
+	}
+	camera, _, err := manager.AddCamera("192.168.10.20", "camera")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if camera.SubStream == nil || camera.SubStream.State != "connecting" {
+		t.Fatalf("new camera sub-stream = %+v", camera.SubStream)
+	}
+	failed <- struct{}{}
+	<-failed
+	if current, _ := manager.Camera(camera.Host); current.SubStream.State != "unavailable" ||
+		current.SubStream.Error != "Camera refused the session" {
+		t.Fatalf("failed sub-stream = %+v", current.SubStream)
+	}
+}
+
+func TestFailedSessionIsRetriedSlowly(t *testing.T) {
+	previous := failedRetryDelay
+	failedRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { failedRetryDelay = previous })
+	var attempts atomic.Int32
+	retried := make(chan struct{})
+	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
+		if attempts.Add(1) == 1 {
+			return netvue.ErrAuthenticationRejected
+		}
+		close(retried)
+		<-ctx.Done()
+		return nil
+	})
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera"); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, retried, "retried session")
+	if camera, _ := manager.Camera("192.168.10.20"); camera.State != stateSupervising || camera.Error != "" {
+		t.Fatalf("retried camera = %+v", camera)
+	}
+}
+
+func TestStoppingAFailedSessionCancelsItsRetry(t *testing.T) {
+	previous := failedRetryDelay
+	failedRetryDelay = 20 * time.Millisecond
+	t.Cleanup(func() { failedRetryDelay = previous })
+	manager := newTestManager(t, func(context.Context, string, string, string) error {
+		return netvue.ErrAuthenticationRejected
+	})
+	if _, _, err := manager.AddCamera("192.168.10.20", "camera"); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, manager, "192.168.10.20", stateFailed)
+	if _, err := manager.StopCamera(context.Background(), "192.168.10.20"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * failedRetryDelay)
+	if camera, _ := manager.Camera("192.168.10.20"); camera.State != stateStopped {
+		t.Fatalf("stopped camera state = %q after the retry delay", camera.State)
+	}
+}
+
+func TestCamerasAreRestoredAfterARestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "cameras.json")
+	block := func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return nil
+	}
+	first := newTestManager(t, block)
+	first.camerasFile = file
+	for host, stream := range map[string]string{"192.168.10.20": "garage", "192.168.10.21": "jardin"} {
+		if _, _, err := first.AddCamera(host, stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := first.DeleteCamera(context.Background(), "192.168.10.21"); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := newTestManager(t, block)
+	restarted.camerasFile = file
+	restarted.restoreCameras()
+	cameras := restarted.Cameras()
+	if len(cameras) != 1 || cameras[0].Host != "192.168.10.20" || cameras[0].StreamName != "garage" ||
+		cameras[0].State != stateSupervising {
+		t.Fatalf("restored cameras = %+v", cameras)
+	}
+
+	if err := os.WriteFile(file, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := newTestManager(t, block)
+	unreadable.camerasFile = file
+	unreadable.restoreCameras()
+	if cameras := unreadable.Cameras(); len(cameras) != 0 {
+		t.Fatalf("cameras restored from an invalid file: %+v", cameras)
 	}
 }
 

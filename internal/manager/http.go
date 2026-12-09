@@ -288,6 +288,7 @@ func run(ctx context.Context, source, listenAddress, rtspAddress string) error {
 	if err != nil {
 		return err
 	}
+	manager.restoreCameras()
 	listener, err := net.Listen("tcp", listenAddress)
 	if err != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

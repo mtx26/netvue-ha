@@ -53,8 +53,11 @@ netvue-bridge talk --source 192.168.10.10 --camera 192.168.10.20 \
   cette commande n'est pas confirmée. Le micro de HA passe par le backchannel
   de `serve`, pas par `talk`.
 
-Variable d'environnement de `serve` : `NETVUE_SUB_STREAM=0` désactive le
-sous-flux `_sd` (utilisé par le scénario E2E de la CI). Les variables
+Variables d'environnement de `serve` : `NETVUE_SUB_STREAM=0` désactive le
+sous-flux `_sd` (utilisé par le scénario E2E de la CI) ;
+`NETVUE_CAMERAS_FILE` est le fichier où le pont garde ses caméras pour les
+relancer à son redémarrage (`/data/cameras.json` dans la stack, volume
+`netvue-bridge-data`). Les variables
 `NETVUE_CLOUDFLARE_TURN_KEY_ID` et `NETVUE_CLOUDFLARE_TURN_API_TOKEN` existent
 mais Home Assistant écrase ces réglages à chaque démarrage : configurer TURN
 dans HA.
@@ -90,6 +93,7 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
   "metadata": {"serial_number": "…", "firmware_version": "…",
                "wifi_ssid": "…", "wifi_signal_level": 0,
                "capabilities": {"audio": true}},
+  "sub_stream": {"state": "connected", "last_frame_at": "…", "error": "…"},
   "health": {"state": "connected", "last_frame_at": "…",
              "frame_rate": 12.5, "bitrate_kbps": 900,
              "width": 1920, "height": 1080,
@@ -100,12 +104,17 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 
 `state` vaut `supervising`, `stopping`, `stopped` ou `failed` ;
 `health.state` vaut `connected`, `degraded`, `reconnecting`, `unavailable` ou
-`recovered`. Les champs `metadata`, `health`, `connection_port`, `error` et
-`last_error` sont facultatifs. Erreurs : 400 requête invalide, 404 inconnue,
+`recovered` ; `sub_stream.state` vaut `connecting`, `connected` ou
+`unavailable`. Les champs `metadata`, `health`, `sub_stream`,
+`connection_port`, `error` et `last_error` sont facultatifs. Erreurs : 400 requête invalide, 404 inconnue,
 409 conflit, 503 gestionnaire arrêté, avec `{"error": "…"}`.
 
-Un nom de flux est unique et ne peut pas finir par `_sd`. Le statut ne
-montre pas le sous-flux : son arrêt n'apparaît que dans le journal du pont.
+Un nom de flux est unique et ne peut pas finir par `_sd`.
+
+`netvue-bridge healthcheck` interroge `GET /api/v1/status` (3 s au plus) :
+c'est le contrôle de santé de l'image, qui fait remplacer par Swarm un pont
+dont l'API ne répond plus. La stack relance le pont sans limite de
+tentatives.
 
 ## Serveur RTSP
 

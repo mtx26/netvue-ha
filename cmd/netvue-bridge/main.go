@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -49,6 +50,9 @@ func runCommand(
 	}
 
 	command := args[0]
+	if command == "healthcheck" {
+		return checkHealth(ctx, healthURL)
+	}
 	if command != "test" && command != "run" && command != "serve" && command != "talk" {
 		printUsage(os.Stderr)
 		return 2
@@ -149,7 +153,33 @@ func parseCommandFlags(command string, args []string) (commandConfig, error) {
 	return config, nil
 }
 
+// healthURL is the status of the bridge served with the stack's --listen.
+var healthURL = "http://127.0.0.1:8765/api/v1/status"
+
+// checkHealth is the container healthcheck: the image has no curl, and a
+// hung control API leaves Home Assistant and the restart policy blind.
+func checkHealth(ctx context.Context, url string) int {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "bridge status:", response.Status)
+		return 1
+	}
+	return 0
+}
+
 func printUsage(output *os.File) {
-	fmt.Fprintln(output, "usage: netvue-bridge <test|run|serve|talk> [flags]")
+	fmt.Fprintln(output, "usage: netvue-bridge <test|run|serve|talk|healthcheck> [flags]")
 	fmt.Fprintln(output, "use `netvue-bridge <test|run|serve|talk> --help` for options")
 }

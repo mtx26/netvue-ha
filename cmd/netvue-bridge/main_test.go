@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -266,5 +268,32 @@ func TestParseServeRequiresSourceOnly(t *testing.T) {
 	}
 	if _, err := parseCommandFlags("serve", []string{"--source", "192.168.10.10", "--rtsp-address", "127.0.0.1:8554"}); err == nil {
 		t.Fatal("serve accepted an RTSP address that is fixed by the Home Assistant contract")
+	}
+}
+
+func TestHealthcheckFollowsTheBridgeStatus(t *testing.T) {
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/status" {
+			t.Errorf("healthcheck path = %q", r.URL.Path)
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	previous := healthURL
+	healthURL = server.URL + "/api/v1/status"
+	t.Cleanup(func() { healthURL = previous })
+	unused := func(context.Context, string, string) error { t.Fatal("manager started"); return nil }
+
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 0 {
+		t.Fatalf("healthy bridge exit code = %d", code)
+	}
+	status = http.StatusServiceUnavailable
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 1 {
+		t.Fatalf("unhealthy bridge exit code = %d", code)
+	}
+	server.Close()
+	if code := runCommand(context.Background(), []string{"healthcheck"}, nil, nil, unused, nil); code != 1 {
+		t.Fatalf("unreachable bridge exit code = %d", code)
 	}
 }

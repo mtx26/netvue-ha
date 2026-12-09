@@ -23,7 +23,11 @@ class PortainerConfigTest(unittest.TestCase):
         self.assertTrue(bridge["read_only"])
         self.assertEqual(bridge["cap_drop"], ["ALL"])
         self.assertNotIn("ports", bridge)
-        self.assertNotIn("volumes", bridge)
+        # Only the saved camera list (hosts and stream names, no secret).
+        self.assertEqual(bridge["volumes"], ["netvue-bridge-data:/data"])
+        self.assertEqual(bridge["environment"]["NETVUE_CAMERAS_FILE"], "/data/cameras.json")
+        self.assertEqual(bridge["deploy"]["restart_policy"]["condition"], "any")
+        self.assertNotIn("max_attempts", bridge["deploy"]["restart_policy"])
         self.assertEqual(bridge["networks"], ["host"])
         self.assertEqual(bridge["command"][0], "serve")
 

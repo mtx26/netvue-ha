@@ -13,6 +13,11 @@ services:
       - ${NETVUE_SOURCE:?set the host LAN IPv4 address}
       - --listen
       - 127.0.0.1:8765
+    environment:
+      # Saved cameras restart with the bridge, before Home Assistant is up.
+      NETVUE_CAMERAS_FILE: /data/cameras.json
+    volumes:
+      - netvue-bridge-data:/data
     stop_signal: SIGTERM
     stop_grace_period: 30s
     deploy:
@@ -24,11 +29,11 @@ services:
         limits:
           cpus: "0.50"
           memory: 512M
+      # Never given up: without the bridge every camera and Frigate are blind.
+      # The image's healthcheck also replaces a bridge whose API hangs.
       restart_policy:
-        condition: on-failure
+        condition: any
         delay: 5s
-        max_attempts: 3
-        window: 120s
       update_config:
         order: stop-first
       rollback_config:
@@ -151,10 +156,8 @@ services:
           # About 1.1 GB with one camera, tmpfs caches included; raise it for more cameras.
           memory: 3G
       restart_policy:
-        condition: on-failure
+        condition: any
         delay: 10s
-        max_attempts: 5
-        window: 120s
 
 networks:
   host:
@@ -164,3 +167,4 @@ networks:
 volumes:
   frigate-config:
   frigate-media:
+  netvue-bridge-data:

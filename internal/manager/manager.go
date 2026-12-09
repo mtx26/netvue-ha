@@ -2,8 +2,10 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -20,16 +22,22 @@ const (
 	// The SD sub-stream of a camera is published on <stream name>_sd.
 	subStreamSuffix = "_sd"
 	// NETVUE_SUB_STREAM=0 keeps one session per camera.
-	subStreamEnv     = "NETVUE_SUB_STREAM"
+	subStreamEnv = "NETVUE_SUB_STREAM"
+	// NETVUE_CAMERAS_FILE keeps the cameras across bridge restarts.
+	camerasFileEnv   = "NETVUE_CAMERAS_FILE"
 	stateSupervising = "supervising"
 	stateStopping    = "stopping"
 	stateStopped     = "stopped"
 	stateFailed      = "failed"
 )
 
-// The sub-stream is optional, and what stops it for good (session limit,
-// refused selection) can clear up: retry without a restart of the camera.
-var subStreamRetryDelay = time.Minute
+// What stops a session for good (session limit, the Netvue app holding the
+// camera, refused selection) can clear up: both streams are retried slowly,
+// without a restart of the camera.
+var (
+	subStreamRetryDelay = time.Minute
+	failedRetryDelay    = time.Minute
+)
 
 var (
 	ErrInvalidCamera  = errors.New("invalid camera configuration")
@@ -47,6 +55,16 @@ type Camera struct {
 	ConnectionPort int                       `json:"connection_port,omitempty"`
 	Metadata       *netvue.DiscoveryMetadata `json:"metadata,omitempty"`
 	Health         *CameraHealth             `json:"health,omitempty"`
+	// SubStream is the SD stream Frigate detects on; absent when disabled.
+	SubStream *SubStreamStatus `json:"sub_stream,omitempty"`
+}
+
+// SubStreamStatus: "connecting" until the first frame, "connected" while
+// frames arrive, "unavailable" otherwise.
+type SubStreamStatus struct {
+	State       string     `json:"state"`
+	LastFrameAt *time.Time `json:"last_frame_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 type CameraHealth struct {
@@ -72,6 +90,12 @@ type cameraSession struct {
 	done        chan struct{}
 	talkback    *netvue.LiveTalkback
 	health      *cameraHealth
+	subStream   *subStreamHealth
+}
+
+type subStreamHealth struct {
+	lastFrame time.Time
+	lastError string
 }
 
 type cameraHealth struct {
@@ -90,6 +114,21 @@ type cameraHealth struct {
 
 func (session *cameraSession) snapshot(now time.Time) Camera {
 	camera := session.Camera
+	if sub := session.subStream; sub != nil {
+		status := &SubStreamStatus{State: "unavailable", Error: sub.lastError}
+		if !sub.lastFrame.IsZero() {
+			lastFrame := sub.lastFrame
+			status.LastFrameAt = &lastFrame
+		}
+		if session.State == stateSupervising {
+			if !sub.lastFrame.IsZero() && now.Sub(sub.lastFrame) < 10*time.Second {
+				status.State = "connected"
+			} else if sub.lastFrame.IsZero() && sub.lastError == "" {
+				status.State = "connecting"
+			}
+		}
+		camera.SubStream = status
+	}
 	health := session.health
 	if health == nil {
 		return camera
@@ -175,6 +214,19 @@ func (manager *Manager) observeSession(session *cameraSession, done chan struct{
 
 type sessionRunner func(context.Context, string, string, string) error
 
+func (manager *Manager) observeSubStream(session *cameraSession, done chan struct{}, event netvue.SessionEvent) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.cameras[session.Host] != session || session.done != done || session.subStream == nil {
+		return
+	}
+	if event.Error != "" {
+		session.subStream.lastError = event.Error
+	} else if !event.FrameAt.IsZero() {
+		session.subStream.lastFrame, session.subStream.lastError = event.FrameAt, ""
+	}
+}
+
 type Manager struct {
 	mu            sync.RWMutex
 	discoveryMu   sync.Mutex
@@ -183,12 +235,14 @@ type Manager struct {
 	source        string
 	runSession    sessionRunner
 	runObserved   func(context.Context, string, string, string, *netvue.LiveTalkback, func(netvue.SessionEvent)) error
-	runSubStream  sessionRunner
+	runSubStream  func(context.Context, string, string, string, func(netvue.SessionEvent)) error
 	ffmpegPath    func() (string, error)
 	turn          *cloudflareTURN
 	discoverLAN   func(context.Context, string) ([]netvue.DiscoveryResult, error)
 	discovered    map[string]netvue.DiscoveryResult
 	cameras       map[string]*cameraSession
+	camerasFile   string
+	saveMu        sync.Mutex
 	closed        bool
 	closeOnce     sync.Once
 	closeComplete chan struct{}
@@ -218,10 +272,13 @@ func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager,
 		}
 		// A second camera session: its encoder is independent (phase 71).
 		if os.Getenv(subStreamEnv) != "0" {
-			manager.runSubStream = func(ctx context.Context, source, target, rtspURL string) error {
-				return netvue.RunSubStream(ctx, source, target, output(rtspURL))
+			manager.runSubStream = func(
+				ctx context.Context, source, target, rtspURL string, observe func(netvue.SessionEvent),
+			) error {
+				return netvue.RunSubStream(ctx, source, target, output(rtspURL), observe)
 			}
 		}
+		manager.camerasFile = os.Getenv(camerasFileEnv)
 	}
 	return manager, err
 }
@@ -283,6 +340,14 @@ func newManager(
 
 // AddCamera registers a camera. added is false for an existing identical camera.
 func (manager *Manager) AddCamera(host, streamName string) (Camera, bool, error) {
+	camera, added, err := manager.addCamera(host, streamName)
+	if added {
+		manager.saveCameras()
+	}
+	return camera, added, err
+}
+
+func (manager *Manager) addCamera(host, streamName string) (Camera, bool, error) {
 	host, err := normalizeCameraHost(host)
 	if err != nil {
 		return Camera{}, false, err
@@ -382,7 +447,64 @@ func (manager *Manager) DeleteCamera(ctx context.Context, host string) (bool, er
 	if err != nil {
 		return false, err
 	}
+	manager.saveCameras()
 	return deleted, nil
+}
+
+type savedCamera struct {
+	Host       string `json:"host"`
+	StreamName string `json:"stream_name"`
+}
+
+// saveCameras lets a restarted bridge serve Frigate before Home Assistant is
+// up; Home Assistant stays the only editor of the list.
+func (manager *Manager) saveCameras() {
+	if manager.camerasFile == "" {
+		return
+	}
+	manager.saveMu.Lock()
+	defer manager.saveMu.Unlock()
+	manager.mu.RLock()
+	saved := make([]savedCamera, 0, len(manager.cameras))
+	for _, session := range manager.cameras {
+		saved = append(saved, savedCamera{Host: session.Host, StreamName: session.StreamName})
+	}
+	manager.mu.RUnlock()
+	sort.Slice(saved, func(i, j int) bool { return saved[i].Host < saved[j].Host })
+	data, err := json.Marshal(saved)
+	if err == nil {
+		temporary := manager.camerasFile + ".tmp"
+		if err = os.WriteFile(temporary, data, 0o600); err == nil {
+			err = os.Rename(temporary, manager.camerasFile)
+		}
+	}
+	if err != nil {
+		slog.Warn("Unable to save the cameras; a restarted bridge waits for Home Assistant", "error", err)
+	}
+}
+
+// restoreCameras starts the cameras saved before a restart.
+func (manager *Manager) restoreCameras() {
+	if manager.camerasFile == "" {
+		return
+	}
+	data, err := os.ReadFile(manager.camerasFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	var saved []savedCamera
+	if err == nil {
+		err = json.Unmarshal(data, &saved)
+	}
+	if err != nil {
+		slog.Warn("Unable to restore the saved cameras", "error", err)
+		return
+	}
+	for _, camera := range saved {
+		if _, _, err := manager.addCamera(camera.Host, camera.StreamName); err != nil {
+			slog.Warn("Unable to restore a saved camera", "camera", camera.Host, "error", err)
+		}
+	}
 }
 
 func (manager *Manager) Camera(host string) (Camera, bool) {
@@ -515,6 +637,9 @@ func (manager *Manager) startLocked(session *cameraSession) {
 	session.done = done
 	if manager.runObserved != nil {
 		session.health = &cameraHealth{state: "reconnecting"}
+	}
+	if manager.runSubStream != nil {
+		session.subStream = &subStreamHealth{}
 	}
 	manager.wg.Add(1)
 	go manager.run(ctx, session, done)
@@ -658,13 +783,16 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 	go func() {
 		defer close(subDone)
 		// The main stream does not depend on it; its consumers fall back to the main stream.
+		observe := func(event netvue.SessionEvent) { manager.observeSubStream(session, done, event) }
 		for manager.runSubStream != nil {
-			err := manager.runSubStream(ctx, manager.source, session.Host, session.RTSPURL+subStreamSuffix)
+			err := manager.runSubStream(ctx, manager.source, session.Host, session.RTSPURL+subStreamSuffix, observe)
 			if ctx.Err() != nil {
 				return
 			}
+			diagnostic := netvue.SessionDiagnostic(err)
+			observe(netvue.SessionEvent{Error: diagnostic})
 			slog.Error("Camera sub-stream stopped; it will retry", "camera", session.Host,
-				"error", netvue.SessionDiagnostic(err), "delay", subStreamRetryDelay)
+				"error", diagnostic, "delay", subStreamRetryDelay)
 			select {
 			case <-ctx.Done():
 				return
@@ -696,6 +824,7 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 		case err != nil:
 			session.State = stateFailed
 			session.Error = diagnostic
+			time.AfterFunc(failedRetryDelay, func() { manager.retryFailed(session, done) })
 			if session.health != nil {
 				session.health.state = "unavailable"
 				session.health.lastError = diagnostic
@@ -714,6 +843,21 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 	close(done)
 	manager.mu.Unlock()
 	manager.wg.Done()
+}
+
+// retryFailed restarts a session still failed since the run that ended with
+// done; a manual restart, stop or deletion in between wins.
+func (manager *Manager) retryFailed(session *cameraSession, done chan struct{}) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.closed || manager.ctx.Err() != nil || manager.cameras[session.Host] != session ||
+		session.done != done || session.State != stateFailed {
+		return
+	}
+	slog.Info("Retrying the failed camera session", "camera", session.Host)
+	session.State = stateSupervising
+	session.Error = ""
+	manager.startLocked(session)
 }
 
 func normalizeCameraHost(host string) (string, error) {

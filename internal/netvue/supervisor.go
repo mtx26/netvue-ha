@@ -77,14 +77,14 @@ func RunContinuousObserved(
 
 // RunSubStream supervises a second session of the camera: SD video only. With
 // no audio it sends no Q5, whose effect on another session's talkback is unknown.
-func RunSubStream(ctx context.Context, source, target string, output RTSPOutput) error {
+func RunSubStream(ctx context.Context, source, target string, output RTSPOutput, observe func(SessionEvent)) error {
 	var cached camera
 	runSession := func(ctx context.Context) error {
 		return runSessionWithCachedCamera(
-			ctx, source, target, output, 0, nil, nil, nil, &cached, nil, QualitySD, true,
+			ctx, source, target, output, 0, nil, nil, nil, &cached, observe, QualitySD, true,
 		)
 	}
-	return superviseObserved(ctx, target+" sub-stream", runSession, continuousRetryPolicy, waitForRetry, nil)
+	return superviseObserved(ctx, target+" sub-stream", runSession, continuousRetryPolicy, waitForRetry, observe)
 }
 
 func jitterDelay(delay time.Duration) time.Duration {

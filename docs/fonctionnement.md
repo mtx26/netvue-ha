@@ -46,11 +46,13 @@ l'API HTTP, le serveur RTSP, TURN et le micro.
    IDR, puis sert le flux en RTSP. Personne ne peut publier sur ce serveur.
 6. HA sonde le flux RTSP (`DESCRIBE`, H.264 attendu) pour ses capteurs.
 
-**HA est la source de vérité.** Le registre du pont est volatil (en mémoire).
-Après un redémarrage du pont, HA réajoute les caméras manquantes et renvoie la
+**HA est la source de vérité.** Le pont garde la liste de ses caméras (adresse
+et nom de flux, sans secret) dans `NETVUE_CAMERAS_FILE` : après un redémarrage,
+il les relance tout seul, et Frigate retrouve ses flux même si HA n'est pas
+encore démarré. HA réajoute ensuite les caméras manquantes et renvoie la
 configuration TURN ; une session présente sur le pont mais absente de HA est
-arrêtée. HA ne relance jamais seul une session arrêtée ou en échec : c'est le
-rôle du bouton **Redémarrer la session**.
+arrêtée. HA ne relance jamais seul une session arrêtée : c'est le rôle du
+bouton **Redémarrer la session**.
 
 ## Supervision et reconnexions
 
@@ -58,7 +60,12 @@ rôle du bouton **Redémarrer la session**.
   nouvel essai après 2, 4, 8, 16 puis 30 s au plus, sans limite de nombre ;
   retour à 2 s après 5 min stables. La session reste `supervising`.
 - Erreurs fatales (login refusé, protocole ou trame invalide, erreur vidéo
-  fatale) : la session passe en `failed` et attend une reprise explicite.
+  fatale) : la session passe en `failed`, puis le pont la relance toutes les
+  minutes, car la cause peut disparaître (limite de sessions, application
+  Netvue ouverte). **Redémarrer la session** relance sans attendre.
+- Le sous-flux `_sd` suit la même règle, indépendamment du flux principal ;
+  son état est dans `sub_stream` et dans le capteur **Détection Frigate
+  indisponible**.
 - Chien de garde vidéo : 15 s pour la première image, 30 s sans image ensuite.
   Si la caméra n'envoie plus que des images-clés après une congestion, le pont
   renouvelle la demande LIVE pour retrouver la cadence normale.

@@ -18,6 +18,7 @@ async def async_setup_entry(
         async_add_entities([
             NetvueStreamSensor(coordinator, subentry_id, "rtsp"),
             NetvueCameraUnavailableSensor(coordinator, subentry_id, "unavailable"),
+            NetvueDetectionUnavailableSensor(coordinator, subentry_id, "detection"),
         ], config_subentry_id=subentry_id)
 
 
@@ -38,3 +39,18 @@ class NetvueCameraUnavailableSensor(NetvueEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         return not self.data.rtsp_available if self.data is not None else None
+
+
+class NetvueDetectionUnavailableSensor(NetvueEntity, BinarySensorEntity):
+    """The SD sub-stream Frigate detects on is down while the main stream may play."""
+
+    _attr_translation_key = "detection_unavailable"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    @property
+    def is_on(self) -> bool | None:
+        # No session while the bridge itself is unreachable.
+        session = self.data.session if self.data is not None else None
+        if session is None or session.sub_stream is None:
+            return None
+        return session.sub_stream == "unavailable"

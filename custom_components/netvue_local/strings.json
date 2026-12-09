@@ -88,6 +88,9 @@
       },
       "camera_unavailable": {
         "name": "Camera unavailable"
+      },
+      "detection_unavailable": {
+        "name": "Frigate detection unavailable"
       }
     },
     "sensor": {
