@@ -65,7 +65,7 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     notified: dict[str, dict] = {}  # review id: notification sent
     reviews: dict[str, str] = {}  # Frigate object id: review id notified
-    last_sent: dict[str, datetime] = {}  # by object, of any camera: one delay groups them
+    last_seen: dict[str, datetime] = {}  # by object, of any camera: one delay groups them
     delivered: dict[str, bool] = {}  # tags of the notifications that rang for a delivery
 
     @callback
@@ -81,15 +81,17 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         detections = notification.pop("detections")
         kinds = notification.pop("objects") or [""]
         review_id = notification["data"]["tag"]
+        now = dt_util.utcnow()
+        delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
+        # Sent if one of its objects was not seen within the delay, by any camera:
+        # an activity that goes on gives a single alert.
+        calm = any((last := last_seen.get(kind)) is None or now - last >= delay
+                   for kind in kinds)
+        for kind in kinds:
+            last_seen[kind] = now
         if review_id not in notified:
-            now = dt_util.utcnow()
-            delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
-            # Sent if one of its objects was not notified within the delay, by any camera.
-            if all((last := last_sent.get(kind)) is not None and now - last < delay
-                   for kind in kinds):
+            if not calm:
                 return
-            for kind in kinds:
-                last_sent[kind] = now
             _remember(notified, review_id, notification)
             _send(hass, entry, phones, notification)
         # Objects may join the review after its notification.

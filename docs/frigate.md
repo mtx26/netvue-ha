@@ -161,7 +161,7 @@ tous les téléphones cochés :
 | **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte |
 | **De** / **À** | Alertes dans cette plage, par exemple la nuit, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
 | **Hors de ces heures, quand la maison est vide** | En dehors de la plage, alertes aussi quand aucune personne de HA n'est dans la zone Maison (localisation des téléphones ; état inconnu = maison vide, pour ne rien manquer). Exemple : plage `21:00` → `08:00` et option cochée = la nuit toujours, le jour seulement en l'absence de tous | Désactivé |
-| **Délai entre deux alertes** | Minutes sans nouvelle notification du même objet, toutes caméras confondues : une personne qui passe devant le garage puis le jardin donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets est hors délai | `0`, sans délai |
+| **Délai entre deux alertes** | Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant le garage puis le jardin, ou qui travaille une heure au garage, donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets n'a pas été vu depuis le délai | `0`, sans délai |
 
 ### Ordre des vérifications
 
@@ -175,8 +175,11 @@ première qui échoue arrête tout, sans notification :
    alerte Frigate.
 4. **Caméra** : une caméra Netvue, parmi les **Caméras** cochées.
 5. **Première fois** : la revue n'a pas déjà été notifiée.
-6. **Délai** : l'un des objets de la revue n'a pas été notifié, par aucune
-   caméra, depuis le **Délai entre deux alertes**.
+6. **Délai** : l'un des objets de la revue n'a été vu par aucune caméra
+   depuis le **Délai entre deux alertes**. Chaque revue qui passe les étapes
+   1 à 4, notifiée ou non, renouvelle l'heure de ses objets : une activité
+   continue ne donne qu'une alerte. Cette mémoire repart de zéro au
+   redémarrage de HA.
 
 La description IA d'une personne arrive ensuite (10 à 30 s) :
 
@@ -221,9 +224,10 @@ flowchart TD
     R8 -- non --> S1
     R8 -- oui --> R9{"Parmi les Caméras cochées ?<br/>vide = toutes"}
     R9 -- non --> S1
-    R9 -- oui --> R10{"⑤ Revue déjà notifiée ?"}
+    R9 -- oui --> RV["Note l'heure de ses objets"]
+    RV --> R10{"⑤ Revue déjà notifiée ?"}
     R10 -- oui --> R13
-    R10 -- non --> R11{"⑥ Un objet de la revue non notifié<br/>depuis le délai, toutes caméras ?"}
+    R10 -- non --> R11{"⑥ Un objet de la revue non vu<br/>depuis le délai, toutes caméras ?"}
     R11 -- non --> S1
     R11 -- oui --> R12["🔔 Notification<br/>titre : caméra · texte : objets<br/>photo : 1er objet · tag : revue"]
     R12 --> R13["Mémorise objets → revue<br/>100 dernières revues"]

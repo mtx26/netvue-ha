@@ -127,7 +127,7 @@ class AlertsTests(HassTestCase):
         self.assertTrue(selector["multiple"])
         self.assertEqual(self.bridge_entry.options, {"alert_phones": [mine]})
 
-    async def test_a_review_is_notified_once_and_the_delay_groups_an_object_of_all_cameras(self):
+    async def test_a_review_is_notified_once_and_the_delay_runs_from_the_last_detection_of_an_object(self):
         await self.create_entry(name="Garage")
         await self.create_entry(name="Jardin", host="192.168.129.1")
         mine = self.add_phone("iPhone mtx")
@@ -140,7 +140,12 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="2"))
             await self.receive(review(camera="jardin", review_id="other camera"))
             await self.receive(review(camera="jardin", review_id="car", objects=["car"]))
-        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=5)):
+        # A person still seen, though not notified, holds the next alerts back.
+        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=3)):
+            await self.receive(review(review_id="held"))
+        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=7)):
+            await self.receive(review(review_id="still held"))
+        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=12)):
             await self.receive(review(review_id="3"))
 
         self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "car", "3"])

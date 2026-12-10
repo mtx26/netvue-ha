@@ -176,7 +176,7 @@
           "alert_start": "Avec l'heure de fin, les alertes sont envoyées dans cette plage, par exemple la nuit (heure locale, elle peut passer minuit). Laisser les deux vides pour toute la journée.",
           "alert_end": "Fin de la plage, exclue.",
           "alert_away": "En dehors de la plage, les alertes sont aussi envoyées quand aucune personne de Home Assistant n'est dans la zone Maison (d'après la localisation des téléphones).",
-          "alert_delay": "Minutes sans nouvelle notification du même objet, toutes caméras confondues : une personne qui passe devant plusieurs caméras donne une seule alerte, une voiture reste notifiée. 0 pour aucun délai."
+          "alert_delay": "Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant plusieurs caméras ou reste visible donne une seule alerte, une voiture reste notifiée. 0 pour aucun délai."
         }
       }
     },

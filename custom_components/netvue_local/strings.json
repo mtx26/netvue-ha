@@ -176,7 +176,7 @@
           "alert_start": "With the end time, alerts are sent in this range, e.g. the night (local time, it may span midnight). Leave both empty for all day.",
           "alert_end": "End of the range, excluded.",
           "alert_away": "Outside the range, alerts are also sent while no person of Home Assistant is in the home zone (from the phones' location).",
-          "alert_delay": "Minutes without a new notification of the same object, from any camera: a person passing several cameras gives one alert, a car is still sent. 0 for none."
+          "alert_delay": "Minutes without a detection of the same object, from any camera, before a new alert: a person passing several cameras or staying in view gives one alert, a car is still sent. 0 for none."
         }
       }
     },
