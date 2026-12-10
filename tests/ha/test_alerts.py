@@ -139,7 +139,7 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="1", kind="update"))
             await self.receive(review(review_id="2"))
             await self.receive(review(camera="jardin", review_id="other camera"))
-            await self.receive(review(camera="jardin", review_id="car", objects=["car"]))  # no one
+            await self.receive(review(camera="jardin", review_id="car", objects=["car"]))
         # A person still seen, though not notified, holds the next alerts back.
         with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=3)):
             await self.receive(review(review_id="held"))
@@ -148,7 +148,7 @@ class AlertsTests(HassTestCase):
         with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=12)):
             await self.receive(review(review_id="3"))
 
-        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "3"])
+        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "car", "3"])
 
     async def test_an_ai_description_quietly_replaces_the_text_of_its_alert(self):
         await self.create_entry(name="Garage")
@@ -208,11 +208,17 @@ class AlertsTests(HassTestCase):
         logged = []
         self.hass.bus.async_listen("logbook_entry", lambda event: logged.append(event.data))
         await self.receive(review(review_id="nobody", detections=["a"]))
+        await self.receive(review(review_id="with a car", detections=["b"],
+                                  objects=["person", "car"]))
         await self.receive(review(review_id="described", detections=["c", "d"]))
         await self.receive(review(review_id="two people", detections=["e", "f"]))
-        for payload in (describe("a", "Aucune personne."),
+        await self.receive(review(review_id="car joined", detections=["g"]))
+        await self.receive(review(review_id="car joined", kind="update", detections=["g", "h"],
+                                  objects=["person", "car"]))
+        for payload in (describe("a", "Aucune personne."), describe("b", "Aucune personne"),
                         describe("c", "Une personne ouvre le portail."),
                         describe("d", "Aucune personne"), describe("e", "Aucune personne"),
+                        describe("g", "Aucune personne"),
                         describe("f", "Aucune personne ne porte de colis.")):
             await self.receive(payload, "frigate/tracked_object_update")
 
@@ -245,7 +251,12 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="seen", detections=["a"]))
             await self.receive(review(review_id="nobody", detections=["b"]))
             await self.receive(review(review_id="silent", detections=["c"]))
-            self.assertEqual(self.sent, [])
+            await self.receive(review(review_id="car joined", detections=["d"]))
+            await self.receive(review(review_id="car", detections=["e"], objects=["car"]))
+            self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["car"])
+
+            await self.receive(review(review_id="car joined", kind="update",
+                                      detections=["d", "e2"], objects=["person", "car"]))
             for payload in (describe("a", "Une personne ouvre le portail."),
                             describe("b", "Aucune personne")):
                 await self.receive(payload, "frigate/tracked_object_update")
@@ -253,12 +264,12 @@ class AlertsTests(HassTestCase):
             await self.hass.async_block_till_done()
 
         sent = {notification["data"]["tag"]: notification for _, notification in self.sent}
-        self.assertEqual(list(sent), ["seen", "silent"])
+        self.assertEqual(list(sent), ["car", "car joined", "seen", "silent"])
         self.assertEqual(sent["seen"]["message"], "Une personne ouvre le portail.")
         self.assertNotIn("push", sent["seen"]["data"])
         self.assertEqual(sent["silent"]["message"], "person")
         # Answered before the wait: the timers of the other alerts are cancelled.
-        for index in (0, 1):
+        for index in (0, 1, 3):
             timers[index][1].assert_called_once_with()
 
     async def test_an_alert_the_ai_found_false_does_not_hold_the_next_ones_back(self):
@@ -276,10 +287,19 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="fog", kind="update", detections=["a", "c"]))
             await self.receive(describe("c", "Un livreur dépose un carton."),
                                "frigate/tracked_object_update")
+            # So does another object joining it, after the delay.
+            later = alerts.dt_util.utcnow() + timedelta(minutes=11)
+            with patch.object(alerts.dt_util, "utcnow", return_value=later):
+                await self.receive(review(review_id="smoke", detections=["d"]))
+                await self.receive(describe("d", "Aucune personne"),
+                                   "frigate/tracked_object_update")
+                await self.receive(review(review_id="smoke", kind="update",
+                                          detections=["d", "e"], objects=["person", "car"]))
 
         self.assertEqual([(sent["data"]["tag"], sent["message"]) for _, sent in self.sent],
                          [("someone", "Un homme traverse la cour."),
-                          ("fog", "Un livreur dépose un carton.")])
+                          ("fog", "Un livreur dépose un carton."),
+                          ("smoke", "person")])
 
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")
@@ -439,17 +459,18 @@ class AlertNotificationTests(HassTestCase):
             with self.subTest(payload=payload):
                 self.assertIsNone(alert_notification(entry, payload))
 
-    async def test_only_alerts_showing_a_person_on_a_chosen_camera_are_sent(self):
+    async def test_chosen_cameras_and_objects_filter_the_reviews(self):
         garage = await self.create_entry(name="Garage")
         entry = garage.entry
         jardin = await self.create_entry(host="192.168.10.3", name="Jardin")
-        self.hass.config_entries.async_update_entry(entry, options={"alert_cameras": [jardin.id]})
-        person = review("jardin", objects=["person-verified"])
-        self.assertEqual(alert_notification(entry, person)["message"], "person")
+        self.hass.config_entries.async_update_entry(entry, options={
+            "alert_cameras": [jardin.id], "alert_objects": ["dog"]})
+        # A chosen object is sent even when Frigate only lists it as a detection.
+        dog = review("jardin", severity="detection", objects=["dog-verified"])
+        self.assertEqual(alert_notification(entry, dog)["message"], "dog")
         for payload in (
-            review("jardin", severity="detection"),
-            review("jardin", objects=["car"]),
-            review("garage"),
+            review("jardin", objects=["person"]),
+            review("garage", objects=["dog"]),
         ):
             with self.subTest(payload=payload):
                 self.assertIsNone(alert_notification(entry, payload))
@@ -468,7 +489,8 @@ class AlertNotificationTests(HassTestCase):
             with self.subTest(options=options, now=now):
                 self.assertEqual(in_alert_hours(options, now), expected)
 
-    async def test_an_alert_without_detections_has_no_image(self):
+    async def test_an_alert_without_objects_or_detections_still_notifies(self):
         camera = await self.create_entry(name="Garage")
-        notification = alert_notification(camera.entry, review(detections=[]))
+        notification = alert_notification(camera.entry, review(objects=[], detections=[]))
+        self.assertEqual(notification["message"], "garage")
         self.assertNotIn("image", notification["data"])

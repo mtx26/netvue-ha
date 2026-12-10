@@ -1,7 +1,7 @@
 """Send the Frigate reviews of the Netvue cameras to the phones chosen on the bridge.
 
-Frigate publishes its reviews on MQTT. The first time an alert showing a person
-matches the bridge's options (cameras, hours, delay between alerts), it goes to
+Frigate publishes its reviews on MQTT. The first time a review matches the
+bridge's options (cameras, objects, hours, delay between alerts), it goes to
 every phone (Home Assistant Companion app) chosen there, with the snapshot
 served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
@@ -32,6 +32,7 @@ _LOGGER = logging.getLogger(__name__)
 CONF_ALERT_PHONES = "alert_phones"
 # Bridge options filtering the alerts; empty or absent means no filter.
 CONF_ALERT_CAMERAS = "alert_cameras"  # camera subentry ids
+CONF_ALERT_OBJECTS = "alert_objects"  # Frigate labels, of any review severity
 CONF_ALERT_START = "alert_start"  # "HH:MM:SS", local time
 CONF_ALERT_END = "alert_end"
 # Outside the hours, alerts are sent too while nobody is home.
@@ -79,7 +80,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     rang: dict[str, bool] = {}  # reviews whose notification is on the phones
     waiting: dict[str, CALLBACK_TYPE] = {}  # review id: cancels its sending without the AI
     reviews: dict[str, str] = {}  # Frigate object id: review id of an alert
-    seen: dict[str, datetime] = {}  # review id: when a person was last seen in it
+    seen: dict[str, tuple[list[str], datetime]] = {}  # review id: its objects, last seen
+    people_only: dict[str, bool] = {}  # alerts showing only people
     nobody: dict[str, bool] = {}  # objects in which the AI saw nobody
     false: dict[str, bool] = {}  # alerts in whose people the AI saw nobody
     delivered: dict[str, bool] = {}  # tags of the notifications that rang for a delivery
@@ -103,26 +105,35 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             return
         if (notification := alert_notification(entry, message.payload)) is None:
             return
+        kinds = notification.pop("objects") or [""]
         review_id = notification["data"]["tag"]
-        # People may join the review after its notification.
+        # Objects may join the review after its notification.
         for object_id in notification.pop("detections"):
             _remember(reviews, object_id, review_id)
-        if review_id in false:
+        if set(kinds) != {"person"}:
+            people_only.pop(review_id, None)
+            # Another object: the AI's answer about people no longer decides.
+            if review_id in waiting or false.pop(review_id, None):
+                send(review_id, alerts.get(review_id, notification))
+        elif review_id in false:
             return  # a person the AI sees brings it back
         now = dt_util.utcnow()
         delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
-        # Sent if no person was seen within the delay, by any camera: an activity
-        # that goes on gives a single alert. False alerts do not count.
-        calm = all(now - last >= delay for last in seen.values())
-        _remember(seen, review_id, now)
+        # Sent if one of its objects was not seen within the delay, by any camera:
+        # an activity that goes on gives a single alert. False alerts do not count.
+        calm = any(all(kind not in objects or now - last >= delay
+                       for objects, last in seen.values()) for kind in kinds)
+        _remember(seen, review_id, (kinds, now))
         if review_id in alerts or not calm:
             return
         _remember(alerts, review_id, notification)
-        if wait := options.get(CONF_ALERT_AI_WAIT):
-            # Sent without the AI's description if it does not come in time.
-            waiting[review_id] = async_call_later(
-                hass, wait, callback(lambda _now: send(review_id, notification)))
-            return
+        if set(kinds) == {"person"}:
+            _remember(people_only, review_id, True)
+            if wait := options.get(CONF_ALERT_AI_WAIT):
+                # Sent without the AI's description if it does not come in time.
+                waiting[review_id] = async_call_later(
+                    hass, wait, callback(lambda _now: send(review_id, notification)))
+                return
         send(review_id, notification)
 
     @callback
@@ -140,8 +151,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         tag = reviews.get(object_id, object_id)
         if description.rstrip(" .") == NOBODY:
             _remember(nobody, object_id, True)
-            # A false alert only if the AI saw nobody in any of its people.
-            if tag not in alerts or not all(
+            # A false alert only if it shows people alone, and the AI saw none in any.
+            if tag not in people_only or not all(
                     seen_id in nobody for seen_id, review_id in reviews.items() if review_id == tag):
                 return
             _remember(false, tag, True)
@@ -261,10 +272,13 @@ def nobody_home(hass: HomeAssistant) -> bool:
 
 
 def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
-    """Notification of a Frigate alert showing a person on a chosen Netvue camera, else None.
+    """Notification of a review of a Netvue camera matching the bridge's options, else None.
 
-    A detection matches once Frigate promotes it to an alert. The ids of the
-    review's Frigate objects are under "detections", to remove before sending.
+    The ids of the review's Frigate objects are under "detections", and their labels
+    under "objects", to remove before sending.
+
+    Without chosen objects, Frigate's alerts match (a detection matches once
+    Frigate promotes it); with chosen objects, any review showing one of them.
     """
     try:
         review = json.loads(payload)
@@ -280,7 +294,11 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
         return None
     if review.get("type") not in ("new", "update"):
         return None
-    if after.get("severity") != "alert" or "person" not in objects:
+    if wanted := entry.options.get(CONF_ALERT_OBJECTS):
+        matches = not objects.keys().isdisjoint(wanted)
+    else:
+        matches = after.get("severity") == "alert"
+    if not matches:
         return None
     chosen = entry.options.get(CONF_ALERT_CAMERAS)
     camera = netvue_cameras(entry).get(frigate_camera)
@@ -289,9 +307,10 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     title = camera[1].title
     notification = {
         "title": title,
-        "message": ", ".join(objects),
+        "message": ", ".join(objects) or frigate_camera,
         "data": {"group": f"frigate-{frigate_camera}", "tag": review_id},
         "detections": detections,
+        "objects": list(objects),
     }
     if detections:
         notification["data"]["image"] = (

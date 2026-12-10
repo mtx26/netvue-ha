@@ -161,11 +161,14 @@ cameras:
         required_zones: [terrain]
 ```
 
-Une personne hors des zones devient une simple détection, que Netvue Local ne
-notifie pas. Frigate refuse une zone du même nom qu'une caméra.
+Un objet hors des zones devient une simple détection, que Netvue Local ne
+notifie pas (sauf objets choisis). Une zone peut ne compter que certains
+objets (`objects: [car]`) : par exemple une zone au portail pour les
+voitures, que les voitures garées n'atteignent pas, et une zone sur la cour
+pour les personnes. Frigate refuse une zone du même nom qu'une caméra.
 
 En infrarouge par brouillard, le modèle gratuit de Frigate a pris une voiture
-entière pour une personne. Un
+entière pour une personne, et son coffre ouvert pour une autre voiture. Un
 filtre de taille (`objects.filters.person.max_area`) écarterait la voiture
 (40 à 53 % de l'image), mais une vraie personne près de la caméra en couvrait
 déjà 27 % : il risquerait de la manquer. Mieux vaut laisser l'IA retirer ces
@@ -184,12 +187,10 @@ services > Netvue Local > Configurer** (« Alertes sur les téléphones »), pui
 cocher les **Téléphones**. Sans téléphone coché, rien n'est envoyé ; le choix
 s'applique sans redémarrage.
 
-Seules les alertes Frigate où une personne est vue sont notifiées : les
-caméras que Netvue Local ajoute à Frigate ne suivent que les personnes. La
-notification porte le nom de la caméra, `person` (ou la description de l'IA)
-et la capture de l'alerte, servie par l'intégration Frigate. Une revue Frigate
-n'est notifiée qu'une fois, la première fois qu'elle répond aux réglages
-ci-dessous.
+La notification porte le nom de la caméra, les objets détectés (en anglais,
+comme dans Frigate) et la capture de l'alerte, servie par l'intégration
+Frigate. Une revue Frigate n'est notifiée qu'une fois, la première fois
+qu'elle répond aux réglages ci-dessous.
 
 Les autres champs du même formulaire limitent les alertes envoyées, pour
 tous les téléphones cochés :
@@ -197,10 +198,11 @@ tous les téléphones cochés :
 | Champ | Effet | Vide |
 |---|---|---|
 | **Caméras** | Seules ces caméras envoient des alertes | Toutes les caméras |
+| **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte |
 | **De** / **À** | Alertes dans cette plage, par exemple la nuit, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
 | **Hors de ces heures, quand la maison est vide** | En dehors de la plage, alertes aussi quand aucune personne de HA n'est dans la zone Maison (localisation des téléphones ; état inconnu = maison vide, pour ne rien manquer). Exemple : plage `21:00` → `08:00` et option cochée = la nuit toujours, le jour seulement en l'absence de tous | Désactivé |
-| **Délai entre deux alertes** | Minutes sans personne détectée, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant le garage puis le jardin, ou qui travaille une heure au garage, donne une seule alerte | `0`, sans délai |
-| **Attente de la description de l'IA** | Secondes pendant lesquelles une alerte attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps (IA en panne, personne immobile), elle part quand même. `30` convient avec Gemini | `0`, alerte immédiate |
+| **Délai entre deux alertes** | Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant le garage puis le jardin, ou qui travaille une heure au garage, donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets n'a pas été vu depuis le délai | `0`, sans délai |
+| **Attente de la description de l'IA** | Secondes pendant lesquelles une alerte ne montrant que des personnes attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps (IA en panne, personne immobile), elle part quand même. `30` convient avec Gemini | `0`, alerte immédiate |
 
 ### Ordre des vérifications
 
@@ -210,18 +212,19 @@ première qui échoue arrête tout, sans notification :
 1. **Téléphones** : au moins un coché, et l'intégration MQTT configurée.
 2. **Heure et présence** : dans la plage **De** / **À** ; sinon, option
    **quand la maison est vide** cochée et personne dans la zone Maison.
-3. **Personne** : la revue est une alerte Frigate où une personne est vue
-   (une détection compte une fois promue en alerte).
+3. **Objets** : un objet choisi est vu ; sans objet choisi, la revue est une
+   alerte Frigate.
 4. **Caméra** : une caméra Netvue, parmi les **Caméras** cochées.
 5. **Première fois** : la revue n'a pas déjà été notifiée.
-6. **Délai** : aucune personne n'a été vue par une caméra depuis le **Délai
-   entre deux alertes**. Chaque revue qui passe les étapes 1 à 4, notifiée
-   ou non, renouvelle cette heure : une activité
+6. **Délai** : l'un des objets de la revue n'a été vu par aucune caméra
+   depuis le **Délai entre deux alertes**. Chaque revue qui passe les étapes
+   1 à 4, notifiée ou non, renouvelle l'heure de ses objets : une activité
    continue ne donne qu'une alerte. Une revue où l'IA n'a vu personne ne
    compte plus. Cette mémoire repart de zéro au redémarrage de HA.
-7. **Attente de l'IA** : la revue attend la description, au plus
-   l'**Attente de la description de l'IA** ; sans elle, la notification part
-   à la fin de l'attente.
+7. **Attente de l'IA** : une revue ne montrant que des personnes attend la
+   description, au plus l'**Attente de la description de l'IA** ; sans elle,
+   la notification part à la fin de l'attente. Un autre objet qui rejoint la
+   revue la fait partir aussitôt.
 
 La description IA d'une personne arrive ensuite (10 à 30 s) :
 
@@ -231,11 +234,12 @@ La description IA d'une personne arrive ensuite (10 à 30 s) :
 - si elle commence par « Livraison : », le téléphone **sonne**, une fois par
   alerte, même si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les
   étapes 1 et 4 s'appliquent ;
-- si elle est seulement « Aucune personne », pour chaque personne de
-  l'alerte, la détection était fausse : l'alerte en attente n'est **pas
-  envoyée**, celle déjà envoyée est **retirée** des téléphones, et la revue
-  ne compte plus pour le délai. Une personne que l'IA voit ensuite dans la
-  même revue la fait sonner. Rien ne va au journal.
+- si elle est seulement « Aucune personne », la détection était fausse,
+  quand l'alerte ne montre que des personnes et que l'IA n'a vu personne sur
+  aucune d'elles : l'alerte en attente n'est **pas envoyée**, celle déjà
+  envoyée est **retirée** des téléphones, et la revue ne compte plus pour le
+  délai. Une personne que l'IA voit ensuite dans la même revue, ou un autre
+  objet, la fait sonner. Rien ne va au journal.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
 (« Caméra hors ligne »), à toute heure, puis son retour, sans son. Les
@@ -246,12 +250,12 @@ Le parcours complet, de la détection Frigate au téléphone :
 ```mermaid
 flowchart TD
   subgraph FR["Frigate"]
-    A1["Flux _sd du pont, 5 i/s"] --> A2{"Personne ?<br/>seul objet suivi"}
+    A1["Flux _sd du pont, 5 i/s"] --> A2{"Objet suivi ?<br/>person, car, dog, cat"}
     A2 -- non --> Z0(["Ignoré"])
     A2 -- oui --> A3["Objet suivi, ajouté à une revue"]
     A3 --> A4{"Gravité de la revue"}
-    A4 -- "dans une zone obligatoire" --> A5["alerte"]
-    A4 -- "hors zone" --> A6["détection"]
+    A4 -- "person ou car" --> A5["alerte"]
+    A4 -- "autre objet" --> A6["détection"]
     A5 & A6 --> A7[/"MQTT frigate/reviews<br/>new, update, end"/]
     A3 -- "person : 10 mises à jour" --> G1["Gemini décrit en français<br/>« Livraison : » si colis ou livreur<br/>« Aucune personne » si personne"]
     G1 --> A8[/"MQTT frigate/tracked_object_update"/]
@@ -266,21 +270,25 @@ flowchart TD
     R3 -- non --> S1
     R3 -- oui --> R4{"Message valide,<br/>type new ou update ?"}
     R4 -- "non, ou end" --> S1
-    R4 -- oui --> R7{"③ Alerte avec une personne ?<br/>suffixe -verified ignoré"}
+    R4 -- oui --> R5{"③ Objets choisis ?"}
+    R5 -- oui --> R6{"Un objet choisi vu ?<br/>suffixe -verified ignoré"}
+    R5 -- "non, vide" --> R7{"Gravité = alerte ?"}
+    R6 -- non --> S1
     R7 -- non --> S1
+    R6 -- oui --> R8
     R7 -- oui --> R8{"④ Caméra Netvue,<br/>reconnue par son nom Frigate ?"}
     R8 -- non --> S1
     R8 -- oui --> R9{"Parmi les Caméras cochées ?<br/>vide = toutes"}
     R9 -- non --> S1
-    R9 -- oui --> RH["Note l'heure de la personne<br/>sauf alerte jugée fausse"]
+    R9 -- oui --> RH["Note l'heure de ses objets"]
     RH --> R10{"⑤ Revue déjà notifiée ?"}
     R10 -- oui --> R13
     R10 -- non --> R11{"⑥ Un objet de la revue non vu<br/>depuis le délai, toutes caméras ?"}
     R11 -- non --> S1
-    R11 -- oui --> R14{"⑦ Attente de l'IA ?"}
-    R14 -- non --> R12["🔔 Notification<br/>titre : caméra · texte : person<br/>photo : 1er objet · tag : revue"]
+    R11 -- oui --> R14{"⑦ Que des personnes<br/>et attente de l'IA ?"}
+    R14 -- non --> R12["🔔 Notification<br/>titre : caméra · texte : objets<br/>photo : 1er objet · tag : revue"]
     R14 -- oui --> R15["En attente de la description"]
-    R15 -- "fin de l'attente" --> R12
+    R15 -- "fin de l'attente, ou autre objet" --> R12
     R15 --> R13
     R12 --> R13["Mémorise objets → revue<br/>100 dernières revues"]
   end
@@ -289,7 +297,7 @@ flowchart TD
     A8 --> D1{"Type description, texte non vide,<br/>caméra Netvue ?"}
     D1 -- non --> S2(["Rien"])
     D1 -- oui --> DN{"Seulement « Aucune personne » ?"}
-    DN -- oui --> DN1{"Aucune personne de l'alerte<br/>vue par l'IA ?"}
+    DN -- oui --> DN1{"Alerte de personnes seules,<br/>aucune vue par l'IA ?"}
     DN1 -- non --> S2
     DN1 -- oui --> DN2["Attente annulée, ou notification<br/>retirée (clear_notification)<br/>ne compte plus pour le délai"]
     DN -- non --> D2["Journal de HA"]
@@ -311,11 +319,15 @@ flowchart TD
   R12 & D8 & D9 & D11 --> P1["Envoi à chaque téléphone coché<br/>même tag = remplace la précédente<br/>échec d'un téléphone : avertissement, les autres reçoivent"]
 ```
 
-Les caméras que Netvue Local ajoute à Frigate ne suivent que les personnes
-(`objects.track: [person]`) : pas de voiture, d'animal ni de capteur HA pour
-eux. Pour une caméra ajoutée avant, le régler dans l'éditeur de configuration
-de Frigate. Les colis et livreurs sont reconnus par la description de l'IA
-(« Livraison : »).
+Un objet n'est vu que si Frigate le suit (`objects.track`). Les caméras que
+Netvue Local ajoute à Frigate suivent `person`, `car`, `dog` et `cat` ; pour
+une caméra ajoutée avant, ou un autre objet, l'ajouter dans l'éditeur de
+configuration de Frigate ; pour n'être alerté que des personnes, choisir
+`person` dans **Objets**, ou ne suivre que `person` dans Frigate. Le modèle
+de détection gratuit de Frigate ne connaît
+pas les colis ni les livreurs : il faut un modèle
+[Frigate+](https://frigate.video/plus/) (`package`, `amazon`, `ups`,
+`fedex`, `dhl`…), puis saisir le nom de l'objet dans **Objets**.
 
 Une caméra est reconnue par son nom dans Frigate : celui que Netvue Local lui
 a donné, ou celui sous lequel il l'a trouvée en lisant le flux du pont (pour

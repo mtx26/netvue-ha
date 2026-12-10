@@ -163,6 +163,7 @@
         "data": {
           "alert_phones": "Téléphones",
           "alert_cameras": "Caméras",
+          "alert_objects": "Objets",
           "alert_start": "De",
           "alert_end": "À",
           "alert_away": "Hors de ces heures, quand la maison est vide",
@@ -172,11 +173,12 @@
         "data_description": {
           "alert_phones": "Laisser vide pour n'envoyer aucune notification.",
           "alert_cameras": "Laisser vide pour toutes les caméras.",
+          "alert_objects": "Laisser vide pour les alertes de Frigate (une personne ou une voiture par défaut). Les objets choisis sont envoyés même quand Frigate ne les classe qu'en détection, s'il les suit. Un autre nom d'objet Frigate, comme package avec Frigate+, peut être saisi.",
           "alert_start": "Avec l'heure de fin, les alertes sont envoyées dans cette plage, par exemple la nuit (heure locale, elle peut passer minuit). Laisser les deux vides pour toute la journée.",
           "alert_end": "Fin de la plage, exclue.",
           "alert_away": "En dehors de la plage, les alertes sont aussi envoyées quand aucune personne de Home Assistant n'est dans la zone Maison (d'après la localisation des téléphones).",
-          "alert_delay": "Minutes sans personne détectée, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant plusieurs caméras ou reste visible donne une seule alerte. 0 pour aucun délai.",
-          "alert_ai_wait": "Secondes pendant lesquelles une alerte attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps, elle part quand même. 0 pour une alerte immédiate."
+          "alert_delay": "Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant plusieurs caméras ou reste visible donne une seule alerte, une voiture reste notifiée. 0 pour aucun délai.",
+          "alert_ai_wait": "Secondes pendant lesquelles une alerte ne montrant que des personnes attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps, elle part quand même. 0 pour une alerte immédiate."
         }
       }
     },
@@ -186,6 +188,14 @@
     }
   },
   "selector": {
+    "alert_objects": {
+      "options": {
+        "person": "Personne",
+        "car": "Voiture",
+        "dog": "Chien",
+        "cat": "Chat"
+      }
+    },
     "quality": {
       "options": {
         "hd": "HD (1080p)",

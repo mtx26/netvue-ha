@@ -43,6 +43,8 @@ def frigate_name(camera: ConfigSubentry) -> str:
             or stream_name_for_host(camera.data[CONF_HOST]))
 
 
+# Objects Frigate tracks on the cameras it gets, offered for the phone alerts.
+TRACKED_OBJECTS = ["person", "car", "dog", "cat"]
 # The camera's clock (top left) and logo (top right) change the image every
 # second; without masks, Frigate takes them for motion.
 MOTION_MASKS = {
@@ -65,7 +67,7 @@ def frigate_camera(title: str, name: str, stream_url: str) -> dict:
             "output_args": {"record": "preset-record-generic-audio-copy"},
         },
         "detect": {"width": 640, "height": 360, "fps": 5},
-        "objects": {"track": ["person"]},  # the phone alerts are for people
+        "objects": {"track": TRACKED_OBJECTS},
         "motion": {"mask": MOTION_MASKS},
     }
     if title != name:
