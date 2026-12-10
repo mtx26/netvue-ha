@@ -187,6 +187,11 @@ async def async_add_camera(hass: HomeAssistant, host: str, quality: str) -> Sess
     return parse_camera(data, host)
 
 
+async def async_stop_camera(hass: HomeAssistant, host: str) -> None:
+    """Stop a session, which the bridge then leaves stopped."""
+    await async_request(hass, "POST", f"cameras/{quote(host, safe='.')}/stop")
+
+
 async def async_start_camera(hass: HomeAssistant, host: str) -> SessionStatus:
     """Restart a stopped or failed session."""
     _, data = await async_request(

@@ -76,8 +76,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_options = _DIAGNOSTIC_OPTIONS
-    # Change at every poll: recording them would store a state every 30 s.
-    _unrecorded_attributes = frozenset({"last_frame_at", "downtime_seconds"})
 
     @property
     def available(self) -> bool:
@@ -96,11 +94,11 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
         attributes: dict[str, object] = {}
         if data.session:
             if (health := data.session.health) is not None:
+                # Not the last frame time or the downtime: changing at every poll,
+                # they would write the state every 30 s.
                 attributes.update({
                     "connection_state": health.state,
-                    "last_frame_at": health.last_frame_at,
                     "reconnection_count": health.reconnection_count,
-                    "downtime_seconds": health.downtime_seconds,
                     "last_error": health.last_error,
                 })
             if data.session.connection_port is not None:

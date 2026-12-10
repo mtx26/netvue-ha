@@ -414,8 +414,18 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         coordinator.async_request_refresh.assert_awaited_once()
 
         coordinator.data = {"cam": CameraData(SessionStatus("supervising", None), True)}
-        self.assertFalse(button.available)
+        self.assertTrue(button.available)
         self.assertEqual(sensor.extra_state_attributes, {})
+        # A supervised session is stopped first, to reconnect from scratch.
+        stop = unittest.mock.AsyncMock()
+        patch.object(button_platform, "async_stop_camera", stop).start()
+        calls = unittest.mock.Mock()
+        calls.attach_mock(stop, "stop")
+        calls.attach_mock(start, "start")
+        await button.async_press()
+        self.assertEqual([name for name, *_ in calls.mock_calls], ["stop", "start"])
+        coordinator.data = {"cam": CameraData(SessionStatus("stopping", None), False)}
+        self.assertFalse(button.available)
         coordinator.data = {"cam": CameraData(SessionStatus("stopped", None), False)}
         self.assertTrue(button.available)
         coordinator.data = {"cam": CameraData(None, True)}
@@ -449,8 +459,8 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         coordinator.data = {"cam": CameraData(SessionStatus("supervising", None, health=health), False)}
         self.assertEqual(diagnostic.native_value, "reconnecting")
         self.assertEqual(diagnostic.extra_state_attributes["reconnection_count"], 2)
-        self.assertEqual(diagnostic.extra_state_attributes["downtime_seconds"], 12.5)
-        self.assertNotIn("frame_rate", diagnostic.extra_state_attributes)
+        for changing in ("last_frame_at", "downtime_seconds", "frame_rate"):
+            self.assertNotIn(changing, diagnostic.extra_state_attributes)
         self.assertEqual(frame_rate.native_value, 0.8)
         self.assertFalse(bitrate.available)  # older bridge: no bitrate
         self.assertFalse(resolution.available)  # no SPS yet

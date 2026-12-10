@@ -272,23 +272,32 @@ class EntityTests(HassTestCase):
         self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
         self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "healthy")
-        # Restart is only offered for a stopped or failed session.
-        self.assertEqual(self.state(cam, "button", "restart").state, "unavailable")
+        # Restarting a supervised session stops it first, to reconnect from scratch.
+        await self.hass.services.async_call("button", "press", {
+            "entity_id": self.entity_id(cam, "button", "restart")}, blocking=True)
+        self.assertIn(("POST", f"/api/v1/cameras/{HOST}/stop"), self.bridge.requests)
+        self.assertEqual(self.bridge.cameras[HOST]["state"], "supervising")
         entity = camera.get_camera_from_entity_id(self.hass, self.entity_id(cam, "camera"))
         self.assertEqual(await entity.stream_source(), f"rtsp://127.0.0.1:8554/{STREAM_NAME}")
         self.assertEqual(entity.stream_options["rtsp_transport"], "tcp")
 
-    async def test_the_diagnosis_does_not_record_its_attributes_of_every_poll(self):
+    async def test_the_diagnosis_is_written_only_when_it_changes(self):
         cam = await self.create_entry()
-        self.bridge.cameras[HOST]["health"] = {
-            "state": "connected", "last_frame_at": "2026-12-09T10:00:00Z",
-            "reconnection_count": 1, "downtime_seconds": 2.5}
+        health = {"state": "connected", "last_frame_at": "2026-12-09T10:00:00Z",
+                  "reconnection_count": 1, "downtime_seconds": 2.5}
+        self.bridge.cameras[HOST]["health"] = health
         await self.refresh()
-        state = self.state(cam, "sensor", "diagnostic")
-        self.assertEqual(state.attributes["last_frame_at"], "2026-12-09T10:00:00Z")
-        unrecorded = state.state_info["unrecorded_attributes"]
-        self.assertTrue({"last_frame_at", "downtime_seconds"} <= unrecorded)
-        self.assertFalse({"connection_state", "reconnection_count", "last_error"} & unrecorded)
+        written = self.state(cam, "sensor", "diagnostic")
+        self.assertEqual(written.attributes["reconnection_count"], 1)
+        # A new frame and more downtime at the next poll: nothing to write.
+        health.update(last_frame_at="2026-12-09T10:00:30Z", downtime_seconds=3.5)
+        await self.refresh()
+        self.assertEqual(self.state(cam, "sensor", "diagnostic").last_updated,
+                         written.last_updated)
+        health.update(reconnection_count=2)
+        await self.refresh()
+        self.assertEqual(
+            self.state(cam, "sensor", "diagnostic").attributes["reconnection_count"], 2)
 
     async def test_the_retired_rtsp_stream_sensor_is_removed(self):
         cam = await self.create_entry()
@@ -415,12 +424,14 @@ class EntityTests(HassTestCase):
             "button", "press", {"entity_id": button}, blocking=True)
         await self.hass.async_block_till_done()
         self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
-        self.assertEqual(self.state(cam, "button", "restart").state, "unavailable")
         self.assertEqual(self.bridge.requests.count(
             ("POST", f"/api/v1/cameras/{HOST}/start")), 2)
 
     async def test_restart_button_follows_session_state(self):
         cam = await self.create_entry()
+        self.assertEqual(self.state(cam, "button", "restart").state, "unknown")
+        self.bridge.cameras[HOST]["state"] = "stopping"
+        await self.refresh()
         self.assertEqual(self.state(cam, "button", "restart").state, "unavailable")
         self.bridge.cameras[HOST]["state"] = "stopped"
         await self.refresh()

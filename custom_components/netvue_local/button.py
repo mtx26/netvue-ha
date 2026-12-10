@@ -1,4 +1,4 @@
-"""Explicit restart of a stopped or failed camera session."""
+"""Explicit restart of a camera session, to reconnect without waiting for the bridge."""
 
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.config_entries import ConfigEntry
@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .bridge_api import BridgeError, async_start_camera
+from .bridge_api import BridgeError, async_start_camera, async_stop_camera
 from .const import DOMAIN
 from .coordinator import NetvueEntity
 
@@ -32,10 +32,15 @@ class NetvueRestartButton(NetvueEntity, ButtonEntity):
     def available(self) -> bool:
         data = self.data
         return (super().available and data is not None and data.session is not None
-                and data.session.state in ("failed", "stopped"))
+                and data.session.state != "stopping")
 
     async def async_press(self) -> None:
+        data = self.data
         try:
+            # A supervised session is stopped first, to reconnect from scratch.
+            if data is not None and data.session is not None \
+                    and data.session.state == "supervising":
+                await async_stop_camera(self.hass, self.host)
             await async_start_camera(self.hass, self.host)
         except BridgeError as exc:
             raise HomeAssistantError(

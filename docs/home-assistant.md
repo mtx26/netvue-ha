@@ -67,7 +67,7 @@ alors l'adresse.
 | Images par seconde | Capteur | Cadence publiée du flux principal ; sous 3, images-clés seules |
 | Débit vidéo | Capteur | kbit/s reçus de la caméra |
 | Résolution | Capteur | Par exemple `1920×1080` ; indisponible avant la première image |
-| Redémarrer la session | Bouton (configuration) | Actif seulement si la session est arrêtée ou en échec (le pont la relance de lui-même chaque minute) |
+| Redémarrer la session | Bouton (configuration) | Arrête puis relance la session, pour reconnecter la caméra sans attendre ; une session en échec est aussi relancée par le pont chaque minute. Indisponible pendant un arrêt en cours |
 
 Le capteur binaire « Flux RTSP H.264 disponible », inverse exact de
 **Caméra indisponible**, a été retiré : il est supprimé des installations
@@ -97,14 +97,15 @@ reprise.
 | Flux vidéo interrompu ou pas prêt | Échec définitif du flux vidéo |
 | Arrêt en cours, Session arrêtée, Échec de la session, État de session inconnu | État de la session |
 
-Attributs : `connection_state`, `last_frame_at`, `reconnection_count`,
-`downtime_seconds`, `last_error`, `details` (diagnostic technique), et si le
+Attributs : `connection_state`, `reconnection_count`, `last_error`,
+`details` (diagnostic technique), et si le
 pont les fournit `connection_port`, `wifi_ssid`, `wifi_signal_level` (entier
 brut, **unité inconnue** ; les caméras testées annoncent 0) et `capabilities`
 (`audio`, `flip`, `light`, `sd_card` ; une capacité absente est inconnue, pas
-fausse). Ces valeurs ne sont pas journalisées. `last_frame_at` et
-`downtime_seconds`, qui changent à chaque interrogation, ne sont pas gardés
-dans l'historique.
+fausse). Ces valeurs ne sont pas journalisées. L'heure de la dernière image et
+la durée de coupure, qui changent à chaque interrogation, ne sont pas reprises :
+l'état n'est écrit dans l'historique que lorsqu'il change (statut du pont pour
+les consulter).
 
 Après un échec, le pont relance la session toutes les minutes ; corriger la
 cause puis appuyer sur **Redémarrer la session** pour ne pas attendre. Voir

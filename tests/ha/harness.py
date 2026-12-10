@@ -69,6 +69,7 @@ class FakeBridge:
         app.router.add_post(base, self._create)
         app.router.add_get(base + "/{host}", self._get)
         app.router.add_post(base + "/{host}/start", self._start)
+        app.router.add_post(base + "/{host}/stop", self._stop)
         app.router.add_delete(base + "/{host}", self._delete)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
@@ -160,6 +161,15 @@ class FakeBridge:
         camera.update(state="supervising")
         camera.pop("error", None)
         return web.json_response(camera, status=202)
+
+    async def _stop(self, request):
+        if (forced := self._forced(request)) is not None:
+            return forced
+        camera = self.cameras.get(request.match_info["host"])
+        if camera is None:
+            return web.Response(status=404)
+        camera.update(state="stopped")
+        return web.json_response(camera)
 
     async def _delete(self, request):
         if (forced := self._forced(request)) is not None:
