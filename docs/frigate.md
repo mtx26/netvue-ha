@@ -125,8 +125,8 @@ Règles :
   journal HA) ;
 - si l'IPv4 d'une caméra change (⋮ → **Reconfigurer**), sa caméra Frigate et
   son flux go2rtc passent sur le nouveau flux du pont, à chaud et sous le même
-  nom (alertes inchangées) ; Frigate injoignable : réessayé au chargement
-  suivant ;
+  nom (alertes inchangées) ; Frigate injoignable, ou qui ne montre pas encore
+  la caméra (juste ajoutée) : réessayé au chargement suivant ;
 - renommer une caméra dans HA garde son nom dans Frigate et ses alertes ;
 - rien d'autre n'est jamais modifié ni supprimé dans Frigate ;
 - une URL authentifiée (port 8971) est refusée : ajouter alors la caméra avec
@@ -337,7 +337,8 @@ une source go2rtc, le nom du flux go2rtc) ; renommer ensuite la caméra dans
 HA ne coupe pas ses alertes. À chaque démarrage de Frigate (message MQTT
 `frigate/available`), Netvue Local retrouve chaque caméra par le flux du pont
 qu'elle lit : une caméra renommée dans Frigate, ce qui le redémarre, garde ses
-alertes. Une caméra dont ce nom n'est pas connu (proposée
+alertes. Frigate s'annonce avant que son API réponde : Netvue Local réessaie
+pendant une minute. Une caméra dont ce nom n'est pas connu (proposée
 par une version antérieure, Frigate absent, nom déjà pris) est reconnue par le
 nom tiré de celui de HA (`Entrée` → `entree`).
 

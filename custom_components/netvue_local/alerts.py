@@ -252,7 +252,6 @@ def setup_offline_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 def netvue_cameras(entry: ConfigEntry) -> dict[str, tuple[str, ConfigSubentry]]:
     """Subentry id and subentry of each Netvue camera, by its name in Frigate."""
-    # shortcut: a camera renamed in Frigate after being offered is not recognised.
     return {frigate_name(camera): (camera_id, camera)
             for camera_id, camera in entry.subentries.items()}
 
