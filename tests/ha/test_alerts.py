@@ -142,6 +142,7 @@ class AlertsTests(HassTestCase):
             await self.receive("offline", "frigate/available")
             follow.assert_not_called()
             await self.receive("online", "frigate/available")
+            await self.hass.async_block_till_done(wait_background_tasks=True)
         follow.assert_awaited_once_with(self.hass, cam.entry)
 
     async def test_no_phone_chosen_sends_nothing(self):

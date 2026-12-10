@@ -204,8 +204,9 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # Renaming a camera in Frigate restarts it; the retained message also
         # covers a rename while Home Assistant was stopped.
         if message.payload == "online":
-            entry.async_create_task(hass, async_follow_renames(hass, entry),
-                                    f"{DOMAIN}_frigate_names")
+            # In the background: unloading the entry cancels its retries.
+            entry.async_create_background_task(hass, async_follow_renames(hass, entry),
+                                               f"{DOMAIN}_frigate_names")
 
     entry.async_on_unload(lambda: [cancel() for cancel in waiting.values()])
     entry.async_on_unload(await mqtt.async_subscribe(hass, AVAILABLE_TOPIC, frigate_available))

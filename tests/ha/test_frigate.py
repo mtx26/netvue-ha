@@ -7,6 +7,7 @@ from aiohttp import web
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentry
 
+from custom_components.netvue_local import frigate
 from custom_components.netvue_local.alerts import alert_notification
 from custom_components.netvue_local.frigate import async_add_to_frigate, async_follow_renames
 from harness import STREAM_NAME, HassTestCase, _free_port
@@ -22,6 +23,7 @@ class FakeFrigate:
         self.config = {"cameras": {}, "go2rtc": {}}
         self.requests: list[tuple[str, str, dict | None, dict]] = []
         self.status = 200
+        self.failures = 0  # next requests answered HTTP 500, as Frigate starting
         self.port = _free_port()
 
     async def start(self) -> None:
@@ -35,6 +37,9 @@ class FakeFrigate:
         body = await request.json() if request.can_read_body else None
         self.requests.append((request.method, request.match_info["path"], body,
                               dict(request.query)))
+        if self.failures:
+            self.failures -= 1
+            return web.Response(status=500)
         if self.status != 200:
             return web.Response(status=self.status)
         if request.method == "GET":
@@ -139,13 +144,23 @@ class FrigateTests(HassTestCase):
         cam = await self.create_entry(name="Entrée")
         self.frigate.config = {"cameras": {"porte": {"ffmpeg": {"inputs": [
             {"path": f"{STREAM_URL}_sd", "roles": ["detect"]}]}}}, "go2rtc": {}}
-        await async_follow_renames(self.hass, cam.entry)
+        # Frigate announces itself before its API answers.
+        self.frigate.failures = 2
+        with patch.object(frigate, "STARTUP_RETRY_DELAY", 0):
+            await async_follow_renames(self.hass, cam.entry)
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
         self.assertEqual(alert_notification(cam.entry, review("porte"))["title"], "Entrée")
         # A camera Frigate no longer reads keeps its name.
         self.frigate.config = {"cameras": {}, "go2rtc": {}}
         await async_follow_renames(self.hass, cam.entry)
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
+        # A Frigate that never answers keeps the names, and says so.
+        self.frigate.failures = frigate.STARTUP_ATTEMPTS
+        with (patch.object(frigate, "STARTUP_RETRY_DELAY", 0),
+              self.assertLogs("custom_components.netvue_local", "WARNING") as logs):
+            await async_follow_renames(self.hass, cam.entry)
+        self.assertIn("not checked", logs.output[0])
+        self.assertEqual(self.frigate.failures, 0)
 
     async def test_cameras_are_added_one_after_the_other_with_one_frigate_reload(self):
         await self.create_entry(name="Garage")
@@ -285,12 +300,19 @@ class FrigateTests(HassTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(self.frigate.requests, [])
 
-    async def test_moved_camera_no_longer_in_frigate_is_not_added_back(self):
+    async def test_moved_camera_not_shown_by_frigate_is_moved_once_it_is(self):
         await self.add_frigate_entry()
         cam = await self.create_entry(name="Entrée")
+        # Just added, or removed: Frigate's API does not show the camera.
         self.frigate.requests.clear()
         await self.move(cam, "192.168.10.9")
         self.assertEqual([method for method, *_ in self.frigate.requests], ["GET"])
+        self.assertNotEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")
+        self.frigate.config = {"cameras": {"entree": {"ffmpeg": {"inputs": [
+            {"path": STREAM_URL, "roles": ["detect"]}]}}}, "go2rtc": {}}
+        await self.hass.config_entries.async_reload(cam.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertIn("netvue_192_168_10_9", str(self.changes()))
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")
 
     async def test_camera_offered_before_addresses_were_stored_is_checked_once(self):
@@ -319,6 +341,8 @@ class FrigateTests(HassTestCase):
         self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
         self.assertNotEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")
         self.frigate.status = 200
+        self.frigate.config = {"cameras": {"entree": {"ffmpeg": {"inputs": [
+            {"path": STREAM_URL, "roles": ["detect"]}]}}}, "go2rtc": {}}
         await self.hass.config_entries.async_reload(cam.entry.entry_id)
         await self.hass.async_block_till_done()
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_host"], "192.168.10.9")

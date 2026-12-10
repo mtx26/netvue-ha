@@ -27,6 +27,9 @@ _LOGGER = logging.getLogger(__name__)
 
 FRIGATE_DOMAIN = "frigate"
 REQUEST_TIMEOUT = 10
+# Frigate says it is online before its API answers (HTTP 500 meanwhile).
+STARTUP_ATTEMPTS = 6
+STARTUP_RETRY_DELAY = 10
 # Camera subentry data: the camera was added to Frigate or found there, its
 # name in Frigate, and the camera address Frigate reads.
 CONF_FRIGATE_OFFERED = "frigate_offered"
@@ -195,7 +198,8 @@ async def _async_move_camera(
     """Point the camera's Frigate camera and go2rtc stream at its current address.
 
     Only bridge streams of no other camera of the entry are moved, live (Frigate
-    restarts the camera's FFmpeg); a camera no longer in Frigate is left out.
+    restarts the camera's FFmpeg); a camera Frigate does not show is left out,
+    and looked for again at the next load.
     """
     name = frigate_name(camera)
     stream_name = stream_name_for_host(camera.data[CONF_HOST])
@@ -238,6 +242,10 @@ async def _async_move_camera(
         _LOGGER.warning("Frigate camera %s was not moved to the new address of %s (%s)",
                         name, camera.title, exc)
         return False
+    if not inputs and not sources:
+        # Frigate's API can still show its configuration without a camera just
+        # added: the move is not marked done, or it would never be made.
+        return False
     if new_inputs != inputs or new_sources != sources:
         _LOGGER.info("Frigate camera %s now reads %s", name, camera.data[CONF_HOST])
     # The name is kept too, for a camera offered before names were stored.
@@ -250,12 +258,17 @@ async def async_follow_renames(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Find each camera offered to Frigate again by its bridge stream, under a new name."""
     if (frigate := _frigate_entry(hass)) is None:
         return
-    try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            config = await _requester(hass, frigate)("GET", "config")
-    except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
-        _LOGGER.warning("Frigate's camera names were not checked (%s)", exc)
-        return
+    request = _requester(hass, frigate)
+    for attempt in range(1, STARTUP_ATTEMPTS + 1):
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                config = await request("GET", "config")
+            break
+        except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
+            if attempt == STARTUP_ATTEMPTS:
+                _LOGGER.warning("Frigate's camera names were not checked (%s)", exc)
+                return
+            await asyncio.sleep(STARTUP_RETRY_DELAY)
     for camera in list(entry.subentries.values()):
         if not camera.data.get(CONF_FRIGATE_OFFERED) or CONF_HOST not in camera.data:
             continue
