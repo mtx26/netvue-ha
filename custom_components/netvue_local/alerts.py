@@ -78,7 +78,7 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     last_seen: dict[str, datetime] = {}  # by object, of any camera: one delay groups them
     delivered: dict[str, bool] = {}  # tags of the notifications that rang for a delivery
     people_only: dict[str, bool] = {}  # notified reviews showing only people
-    described: dict[str, bool] = {}  # tags whose text an AI description replaced
+    nobody: dict[str, bool] = {}  # objects in which the AI saw nobody
 
     @callback
     def review_received(message: mqtt.ReceiveMessage) -> None:
@@ -101,6 +101,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
                    for kind in kinds)
         for kind in kinds:
             last_seen[kind] = now
+        if set(kinds) != {"person"}:
+            people_only.pop(review_id, None)
         if review_id not in notified:
             if not calm:
                 return
@@ -126,9 +128,11 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         camera_id, subentry = camera
         tag = reviews.get(object_id, object_id)
         phones = entry.options.get(CONF_ALERT_PHONES)
-        if description.startswith(NOBODY):
-            # Withdrawn unless the alert shows other objects or a person the AI saw.
-            if phones and tag in notified and tag in people_only and tag not in described:
+        if description.rstrip(" .") == NOBODY:
+            _remember(nobody, object_id, True)
+            # Withdrawn only if it shows people alone, and the AI saw none in any of them.
+            if phones and tag in people_only and all(
+                    seen in nobody for seen, review_id in reviews.items() if review_id == tag):
                 _send(hass, entry, phones, {"message": "clear_notification",
                                             "data": {"tag": tag}})
             return
@@ -147,7 +151,6 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 "group": f"frigate-{update['camera']}", "tag": tag,
                 "image": f"/api/frigate/notifications/{object_id}/snapshot.jpg"}}
             _remember(notified, tag, notification)
-        _remember(described, tag, True)
         if delivery:
             _remember(delivered, tag, True)
             quiet = {}

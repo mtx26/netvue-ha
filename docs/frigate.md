@@ -169,16 +169,10 @@ pour les personnes. Frigate refuse une zone du même nom qu'une caméra.
 
 En infrarouge par brouillard, le modèle gratuit de Frigate a pris une voiture
 entière pour une personne, et son coffre ouvert pour une autre voiture. Un
-filtre de taille écarte le premier cas sur une caméra proche des voitures :
-
-```yaml
-cameras:
-  garage:
-    objects:
-      filters:
-        person:
-          max_area: 0.3  # plus de 30 % de l'image : pas une personne
-```
+filtre de taille (`objects.filters.person.max_area`) écarterait la voiture
+(40 à 53 % de l'image), mais une vraie personne près de la caméra en couvrait
+déjà 27 % : il risquerait de la manquer. Mieux vaut laisser l'IA retirer ces
+alertes (voir plus bas) : une série de fausses détections ne sonne qu'une fois.
 
 YOLOv9 (`s` et `t`, 320×320, OpenVINO sur CPU) a été comparé au modèle
 gratuit sur 229 objets réels des caméras : pas plus de vraies personnes
@@ -234,9 +228,9 @@ La description IA d'une personne arrive ensuite (10 à 30 s) :
 - si elle commence par « Livraison : », le téléphone **sonne**, une fois par
   alerte, même si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les
   étapes 1 et 4 s'appliquent ;
-- si elle commence par « Aucune personne », la détection était fausse :
-  l'alerte est **retirée** des téléphones si elle ne montrait que des
-  personnes et qu'aucune description n'y a vu quelqu'un. Rien ne va au
+- si elle est seulement « Aucune personne », la détection était fausse :
+  l'alerte est **retirée** des téléphones si elle ne montre que des
+  personnes et que l'IA n'a vu personne sur aucune d'elles. Rien ne va au
   journal.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
@@ -290,8 +284,8 @@ flowchart TD
   subgraph DS["Netvue Local : description reçue"]
     A8 --> D1{"Type description, texte non vide,<br/>caméra Netvue ?"}
     D1 -- non --> S2(["Rien"])
-    D1 -- oui --> DN{"Aucune personne ?"}
-    DN -- oui --> DN1{"Téléphone coché, alerte envoyée,<br/>que des personnes, pas encore décrite ?"}
+    D1 -- oui --> DN{"Seulement « Aucune personne » ?"}
+    DN -- oui --> DN1{"Téléphone coché, alerte envoyée,<br/>que des personnes, aucune vue<br/>par l'IA ?"}
     DN1 -- non --> S2
     DN1 -- oui --> DN2["Notification retirée<br/>clear_notification"]
     DN -- non --> D2["Journal de HA"]

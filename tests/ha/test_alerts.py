@@ -211,14 +211,29 @@ class AlertsTests(HassTestCase):
         await self.receive(review(review_id="with a car", detections=["b"],
                                   objects=["person", "car"]))
         await self.receive(review(review_id="described", detections=["c", "d"]))
-        for payload in (describe("a", "Aucune personne"), describe("b", "Aucune personne."),
+        await self.receive(review(review_id="two people", detections=["e", "f"]))
+        await self.receive(review(review_id="car joined", detections=["g"]))
+        await self.receive(review(review_id="car joined", kind="update", detections=["g", "h"],
+                                  objects=["person", "car"]))
+        for payload in (describe("a", "Aucune personne."), describe("b", "Aucune personne"),
                         describe("c", "Une personne ouvre le portail."),
-                        describe("d", "Aucune personne")):
+                        describe("d", "Aucune personne"), describe("e", "Aucune personne"),
+                        describe("g", "Aucune personne"),
+                        describe("f", "Aucune personne ne porte de colis.")):
             await self.receive(payload, "frigate/tracked_object_update")
 
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(withdrawn, [{"message": "clear_notification", "data": {"tag": "nobody"}}])
-        self.assertEqual([entry["message"] for entry in logged], ["Une personne ouvre le portail."])
+        self.assertEqual([entry["message"] for entry in logged],
+                         ["Une personne ouvre le portail.", "Aucune personne ne porte de colis."])
+
+        await self.receive(review(review_id="two people again", detections=["i", "j"]))
+        for object_id in ("i", "j"):
+            await self.receive(describe(object_id, "Aucune personne"),
+                               "frigate/tracked_object_update")
+        withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
+        self.assertEqual(withdrawn[-1]["data"], {"tag": "two people again"})
+        self.assertEqual(len(withdrawn), 2)
 
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")
