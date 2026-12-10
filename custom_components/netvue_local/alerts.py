@@ -14,6 +14,7 @@ import logging
 
 from homeassistant.components import logbook, mqtt
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -31,11 +32,15 @@ CONF_ALERT_CAMERAS = "alert_cameras"  # camera subentry ids
 CONF_ALERT_OBJECTS = "alert_objects"  # Frigate labels, of any review severity
 CONF_ALERT_START = "alert_start"  # "HH:MM:SS", local time
 CONF_ALERT_END = "alert_end"
-CONF_ALERT_DELAY = "alert_delay"  # minutes between two alerts of a camera
+# Outside the hours, alerts are sent too while nobody is home.
+CONF_ALERT_AWAY = "alert_away"
+CONF_ALERT_DELAY = "alert_delay"  # minutes between two alerts of an object, any camera
 # shortcut: Frigate's default MQTT topic prefix; read it from the Frigate
 # integration if someone changes it.
 REVIEWS_TOPIC = "frigate/reviews"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
+# How Frigate's person prompt starts a description showing a parcel (docs/frigate.md).
+DELIVERY = "Livraison"
 # Reviews and objects remembered for their descriptions; enough for the
 # reviews in progress at once.
 REMEMBERED = 100
@@ -60,25 +65,31 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     notified: dict[str, dict] = {}  # review id: notification sent
     reviews: dict[str, str] = {}  # Frigate object id: review id notified
-    last_sent: dict[str, datetime] = {}
+    last_sent: dict[str, datetime] = {}  # by object, of any camera: one delay groups them
+    delivered: dict[str, bool] = {}  # tags of the notifications that rang for a delivery
 
     @callback
     def review_received(message: mqtt.ReceiveMessage) -> None:
         options = entry.options
         if not (phones := options.get(CONF_ALERT_PHONES)):
             return
-        if not in_alert_hours(options, dt_util.now().time()):
+        if not in_alert_hours(options, dt_util.now().time()) and not (
+                options.get(CONF_ALERT_AWAY) and nobody_home(hass)):
             return
         if (notification := alert_notification(entry, message.payload)) is None:
             return
         detections = notification.pop("detections")
-        review_id, camera = notification["data"]["tag"], notification["data"]["group"]
+        kinds = notification.pop("objects") or [""]
+        review_id = notification["data"]["tag"]
         if review_id not in notified:
             now = dt_util.utcnow()
             delay = timedelta(minutes=options.get(CONF_ALERT_DELAY) or 0)
-            if (last := last_sent.get(camera)) is not None and now - last < delay:
+            # Sent if one of its objects was not notified within the delay, by any camera.
+            if all((last := last_sent.get(kind)) is not None and now - last < delay
+                   for kind in kinds):
                 return
-            last_sent[camera] = now
+            for kind in kinds:
+                last_sent[kind] = now
             _remember(notified, review_id, notification)
             _send(hass, entry, phones, notification)
         # Objects may join the review after its notification.
@@ -90,7 +101,7 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         try:
             update = json.loads(message.payload)
             description = str(update["description"]).strip()
-            notification = notified.get(reviews.get(update["id"], ""))
+            object_id = str(update["id"])
             camera = netvue_cameras(entry).get(update.get("camera"))
         except (ValueError, KeyError, TypeError, AttributeError):
             return
@@ -99,10 +110,26 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         camera_id, subentry = camera
         logbook.async_log_entry(hass, subentry.title, description, DOMAIN,
                                 _camera_entity(hass, entry, camera_id))
-        if not notification or not (phones := entry.options.get(CONF_ALERT_PHONES)):
+        if not (phones := entry.options.get(CONF_ALERT_PHONES)):
             return
-        # Quietly: the phone already rang for this alert.
-        quiet = {"alert_once": True, "push": {"interruption-level": "passive"}}
+        tag = reviews.get(object_id, object_id)
+        notification = notified.get(tag)
+        delivery = description.startswith(DELIVERY) and tag not in delivered
+        if notification is None:
+            chosen = entry.options.get(CONF_ALERT_CAMERAS)
+            if not delivery or (chosen and camera_id not in chosen):
+                return
+            # A delivery is sent even when the hours, presence or delay held its alert back.
+            notification = {"title": subentry.title, "data": {
+                "group": f"frigate-{update['camera']}", "tag": tag,
+                "image": f"/api/frigate/notifications/{object_id}/snapshot.jpg"}}
+            _remember(notified, tag, notification)
+        if delivery:
+            _remember(delivered, tag, True)
+            quiet = {}
+        else:
+            # Quietly: the phone already rang for this alert.
+            quiet = {"alert_once": True, "push": {"interruption-level": "passive"}}
         _send(hass, entry, phones, {**notification, "message": description,
                                     "data": {**notification["data"], **quiet}})
 
@@ -147,10 +174,17 @@ def in_alert_hours(options: dict, now: time) -> bool:
     return start <= now < end if start < end else (now >= start or now < end)
 
 
+def nobody_home(hass: HomeAssistant) -> bool:
+    """Whether no person is in the home zone; unknown counts as nobody, to alert."""
+    home = hass.states.get("zone.home")
+    return home is None or home.state in ("0", STATE_UNKNOWN, STATE_UNAVAILABLE)
+
+
 def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     """Notification of a review of a Netvue camera matching the bridge's options, else None.
 
-    The ids of the review's Frigate objects are under "detections", to remove before sending.
+    The ids of the review's Frigate objects are under "detections", and their labels
+    under "objects", to remove before sending.
 
     Without chosen objects, Frigate's alerts match (a detection matches once
     Frigate promotes it); with chosen objects, any review showing one of them.
@@ -185,6 +219,7 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
         "message": ", ".join(objects) or frigate_camera,
         "data": {"group": f"frigate-{frigate_camera}", "tag": review_id},
         "detections": detections,
+        "objects": list(objects),
     }
     if detections:
         notification["data"]["image"] = (

@@ -159,8 +159,96 @@ tous les téléphones cochés :
 |---|---|---|
 | **Caméras** | Seules ces caméras envoient des alertes | Toutes les caméras |
 | **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte |
-| **De** / **À** | Alertes seulement dans cette plage, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
-| **Délai entre deux alertes** | Minutes sans nouvelle notification d'une caméra après un envoi | `0`, sans délai |
+| **De** / **À** | Alertes dans cette plage, par exemple la nuit, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
+| **Hors de ces heures, quand la maison est vide** | En dehors de la plage, alertes aussi quand aucune personne de HA n'est dans la zone Maison (localisation des téléphones ; état inconnu = maison vide, pour ne rien manquer). Exemple : plage `21:00` → `08:00` et option cochée = la nuit toujours, le jour seulement en l'absence de tous | Désactivé |
+| **Délai entre deux alertes** | Minutes sans nouvelle notification du même objet, toutes caméras confondues : une personne qui passe devant le garage puis le jardin donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets est hors délai | `0`, sans délai |
+
+### Ordre des vérifications
+
+Chaque revue Frigate reçue par MQTT passe ces étapes dans l'ordre ; la
+première qui échoue arrête tout, sans notification :
+
+1. **Téléphones** : au moins un coché, et l'intégration MQTT configurée.
+2. **Heure et présence** : dans la plage **De** / **À** ; sinon, option
+   **quand la maison est vide** cochée et personne dans la zone Maison.
+3. **Objets** : un objet choisi est vu ; sans objet choisi, la revue est une
+   alerte Frigate.
+4. **Caméra** : une caméra Netvue, parmi les **Caméras** cochées.
+5. **Première fois** : la revue n'a pas déjà été notifiée.
+6. **Délai** : l'un des objets de la revue n'a pas été notifié, par aucune
+   caméra, depuis le **Délai entre deux alertes**.
+
+La description IA d'une personne arrive ensuite (10 à 30 s) :
+
+- elle va toujours dans le **journal** de HA, même sans téléphone ;
+- l'alerte déjà envoyée prend ce texte, **sans sonner** ;
+- si elle commence par « Livraison : », le téléphone **sonne**, une fois par
+  alerte, même si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les
+  étapes 1 et 4 s'appliquent.
+
+Le parcours complet, de la détection Frigate au téléphone :
+
+```mermaid
+flowchart TD
+  subgraph FR["Frigate"]
+    A1["Flux _sd du pont, 5 i/s"] --> A2{"Objet suivi ?<br/>person, car, dog, cat"}
+    A2 -- non --> Z0(["Ignoré"])
+    A2 -- oui --> A3["Objet suivi, ajouté à une revue"]
+    A3 --> A4{"Gravité de la revue"}
+    A4 -- "person ou car" --> A5["alerte"]
+    A4 -- "autre objet" --> A6["détection"]
+    A5 & A6 --> A7[/"MQTT frigate/reviews<br/>new, update, end"/]
+    A3 -- "person : 10 mises à jour<br/>ou fin du suivi" --> G1["Gemini décrit en français<br/>« Livraison : » si colis ou livreur"]
+    G1 --> A8[/"MQTT frigate/tracked_object_update"/]
+  end
+
+  subgraph RV["Netvue Local : revue reçue"]
+    A7 --> R1{"① Un téléphone coché ?"}
+    R1 -- non --> S1(["Rien"])
+    R1 -- oui --> R2{"② Heure dans la plage De / À ?<br/>vide = toute la journée"}
+    R2 -- oui --> R4
+    R2 -- non --> R3{"Option maison vide cochée<br/>et personne dans la zone Maison ?<br/>inconnu = vide"}
+    R3 -- non --> S1
+    R3 -- oui --> R4{"Message valide,<br/>type new ou update ?"}
+    R4 -- "non, ou end" --> S1
+    R4 -- oui --> R5{"③ Objets choisis ?"}
+    R5 -- oui --> R6{"Un objet choisi vu ?<br/>suffixe -verified ignoré"}
+    R5 -- "non, vide" --> R7{"Gravité = alerte ?"}
+    R6 -- non --> S1
+    R7 -- non --> S1
+    R6 -- oui --> R8
+    R7 -- oui --> R8{"④ Caméra Netvue,<br/>reconnue par son nom Frigate ?"}
+    R8 -- non --> S1
+    R8 -- oui --> R9{"Parmi les Caméras cochées ?<br/>vide = toutes"}
+    R9 -- non --> S1
+    R9 -- oui --> R10{"⑤ Revue déjà notifiée ?"}
+    R10 -- oui --> R13
+    R10 -- non --> R11{"⑥ Un objet de la revue non notifié<br/>depuis le délai, toutes caméras ?"}
+    R11 -- non --> S1
+    R11 -- oui --> R12["🔔 Notification<br/>titre : caméra · texte : objets<br/>photo : 1er objet · tag : revue"]
+    R12 --> R13["Mémorise objets → revue<br/>100 dernières revues"]
+  end
+
+  subgraph DS["Netvue Local : description reçue"]
+    A8 --> D1{"Type description, texte non vide,<br/>caméra Netvue ?"}
+    D1 -- non --> S2(["Rien"])
+    D1 -- oui --> D2["Journal de HA"]
+    D2 --> D3{"① Un téléphone coché ?"}
+    D3 -- non --> S2
+    D3 -- oui --> D4["tag = revue notifiée de l'objet,<br/>sinon l'objet lui-même"]
+    D4 --> D5{"Livraison :<br/>et ce tag n'a pas encore sonné ?"}
+    D5 -- oui --> D6{"Notification déjà envoyée<br/>pour ce tag ?"}
+    D5 -- non --> D7{"Notification déjà envoyée<br/>pour ce tag ?"}
+    D7 -- non --> S2
+    D7 -- oui --> D8["Texte remplacé, sans son"]
+    D6 -- oui --> D9["🔔 Texte remplacé, sonne"]
+    D6 -- non --> D10{"④ Parmi les Caméras cochées ?"}
+    D10 -- non --> S2
+    D10 -- oui --> D11["🔔 Nouvelle notification Livraison<br/>photo de l'objet, sonne"]
+  end
+
+  R12 & D8 & D9 & D11 --> P1["Envoi à chaque téléphone coché<br/>même tag = remplace la précédente<br/>échec d'un téléphone : avertissement, les autres reçoivent"]
+```
 
 Un objet n'est vu que si Frigate le suit (`objects.track`). Les caméras que
 Netvue Local ajoute à Frigate suivent `person`, `car`, `dog` et `cat` ; pour
@@ -281,10 +369,15 @@ dans **Explorer**. Le modèle (jina-clip-v1, téléchargé au premier démarrage
 occupe environ 1,5 Go de mémoire.
 
 Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
-`gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), la
-description peut manquer : l'alerte, elle, est déjà partie. Les descriptions apparaissent aussi dans Frigate
-(**Explorer**). Seules les alertes déjà notifiées sont mises à jour : une
-description ne contourne ni la plage horaire ni le délai entre deux alertes.
+`gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), Frigate
+réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte,
+elle, est déjà partie. Les descriptions apparaissent aussi dans Frigate
+(**Explorer**). Une description met à jour l'alerte déjà notifiée, sans
+refaire sonner le téléphone.
+
+**Livraisons** : une description qui commence par « Livraison : » (colis ou
+tenue de livreur visible, selon le prompt de `person`) fait sonner les
+téléphones (voir [l'ordre des vérifications](#ordre-des-vérifications)).
 
 ## Mesures et limites
 

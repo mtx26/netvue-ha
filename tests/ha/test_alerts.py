@@ -127,8 +127,9 @@ class AlertsTests(HassTestCase):
         self.assertTrue(selector["multiple"])
         self.assertEqual(self.bridge_entry.options, {"alert_phones": [mine]})
 
-    async def test_a_review_is_notified_once_and_a_camera_waits_the_delay(self):
+    async def test_a_review_is_notified_once_and_the_delay_groups_an_object_of_all_cameras(self):
         await self.create_entry(name="Garage")
+        await self.create_entry(name="Jardin", host="192.168.129.1")
         mine = self.add_phone("iPhone mtx")
         await self.choose_phones([mine], alert_delay=5)
         start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
@@ -137,10 +138,12 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="1"))
             await self.receive(review(review_id="1", kind="update"))
             await self.receive(review(review_id="2"))
+            await self.receive(review(camera="jardin", review_id="other camera"))
+            await self.receive(review(camera="jardin", review_id="car", objects=["car"]))
         with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=5)):
             await self.receive(review(review_id="3"))
 
-        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "3"])
+        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["1", "car", "3"])
 
     async def test_an_ai_description_quietly_replaces_the_text_of_its_alert(self):
         await self.create_entry(name="Garage")
@@ -163,6 +166,36 @@ class AlertsTests(HassTestCase):
         self.assertEqual(described, {**alert, "message": "Un livreur dépose un colis.", "data": {
             **alert["data"], "alert_once": True, "push": {"interruption-level": "passive"}}})
 
+    async def test_a_delivery_rings_even_when_its_alert_was_held_back(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_start="22:00:00", alert_end="07:00:00")
+        noon = datetime(2026, 12, 9, 12, tzinfo=alerts.dt_util.get_default_time_zone())
+        with patch.object(alerts.dt_util, "now", return_value=noon):
+            await self.receive(review(detections=["a"]))
+        for payload in (describe("a", "Livraison : un livreur dépose un colis."),
+                        describe("a", "Livraison : le livreur repart."),
+                        describe("b", "Une personne passe.")):
+            await self.receive(payload, "frigate/tracked_object_update")
+
+        delivery, again = (sent for _, sent in self.sent)
+        self.assertEqual(delivery, {"title": "Garage",
+                                    "message": "Livraison : un livreur dépose un colis.",
+                                    "data": {"group": "frigate-garage", "tag": "a",
+                                             "image": "/api/frigate/notifications/a/snapshot.jpg"}})
+        # It rings once: a new description of it only updates the text.
+        self.assertEqual(again["data"]["push"], {"interruption-level": "passive"})
+
+    async def test_a_delivery_rings_again_on_its_sent_alert(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(detections=["a"]))
+        await self.receive(describe("a", "Livraison : un colis devant la porte."),
+                           "frigate/tracked_object_update")
+        alert, delivery = (sent for _, sent in self.sent)
+        self.assertEqual(delivery, {**alert, "message": "Livraison : un colis devant la porte."})
+
     async def test_ai_descriptions_of_netvue_cameras_go_to_the_logbook(self):
         await self.create_entry(name="Garage")
         logged = []
@@ -173,7 +206,7 @@ class AlertsTests(HassTestCase):
                                            "description": "Une personne sonne."}),
                                "frigate/tracked_object_update")
         self.assertEqual(logged, [{"name": "Garage", "message": "Une personne sonne.",
-                                   "domain": "netvue_local", "entity_id": "camera.garage"}])
+                                   "domain": "netvue_local", "entity_id": "camera.garage_netvue"}])
         self.assertEqual(self.sent, [])
 
     async def test_alerts_outside_the_hours_are_not_sent(self):
@@ -185,6 +218,24 @@ class AlertsTests(HassTestCase):
             with patch.object(alerts.dt_util, "now", return_value=now):
                 await self.receive(review(review_id=review_id))
         self.assertEqual([sent["data"]["tag"] for _, sent in self.sent], ["night"])
+
+    async def test_outside_the_hours_alerts_are_sent_while_nobody_is_home(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_start="22:00:00", alert_end="07:00:00",
+                                 alert_away=True)
+        noon = datetime(2026, 12, 9, 12, tzinfo=alerts.dt_util.get_default_time_zone())
+        for home, review_id in (("2", "family"), ("0", "away"), ("unknown", "unknown")):
+            self.hass.states.async_set("zone.home", home)
+            with patch.object(alerts.dt_util, "now", return_value=noon):
+                await self.receive(review(review_id=review_id))
+        # Within the hours (the night), alerts are sent whoever is home.
+        self.hass.states.async_set("zone.home", "2")
+        night = noon.replace(hour=23)
+        with patch.object(alerts.dt_util, "now", return_value=night):
+            await self.receive(review(review_id="night"))
+        self.assertEqual([sent["data"]["tag"] for _, sent in self.sent],
+                         ["away", "unknown", "night"])
 
     async def test_the_options_need_both_hours_or_neither(self):
         await self.setup_bridge()

@@ -166,15 +166,17 @@
           "alert_objects": "Objets",
           "alert_start": "De",
           "alert_end": "À",
+          "alert_away": "Hors de ces heures, quand la maison est vide",
           "alert_delay": "Délai entre deux alertes"
         },
         "data_description": {
           "alert_phones": "Laisser vide pour n'envoyer aucune notification.",
           "alert_cameras": "Laisser vide pour toutes les caméras.",
           "alert_objects": "Laisser vide pour les alertes de Frigate (une personne ou une voiture par défaut). Les objets choisis sont envoyés même quand Frigate ne les classe qu'en détection, s'il les suit. Un autre nom d'objet Frigate, comme package avec Frigate+, peut être saisi.",
-          "alert_start": "Avec l'heure de fin, les alertes ne sont envoyées que dans cette plage (heure locale, elle peut passer minuit). Laisser les deux vides pour toute la journée.",
+          "alert_start": "Avec l'heure de fin, les alertes sont envoyées dans cette plage, par exemple la nuit (heure locale, elle peut passer minuit). Laisser les deux vides pour toute la journée.",
           "alert_end": "Fin de la plage, exclue.",
-          "alert_delay": "Minutes sans nouvelle notification d'une caméra après un envoi. 0 pour aucun délai."
+          "alert_away": "En dehors de la plage, les alertes sont aussi envoyées quand aucune personne de Home Assistant n'est dans la zone Maison (d'après la localisation des téléphones).",
+          "alert_delay": "Minutes sans nouvelle notification du même objet, toutes caméras confondues : une personne qui passe devant plusieurs caméras donne une seule alerte, une voiture reste notifiée. 0 pour aucun délai."
         }
       }
     },

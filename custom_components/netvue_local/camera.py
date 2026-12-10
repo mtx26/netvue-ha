@@ -49,7 +49,8 @@ async def async_setup_entry(
 
 
 class NetvueCamera(NetvueEntity, Camera):
-    _attr_name = None
+    # Frigate's camera of the same device name then keeps camera.<name>, without _2.
+    _attr_name = "Netvue"
     _attr_supported_features = CameraEntityFeature.STREAM
     # The bridge stream offers an RTSP backchannel that HA's go2rtc relays.
     _attr_camera_entity_capabilities = CameraEntityCapabilities(two_way_audio=True)

@@ -166,15 +166,17 @@
           "alert_objects": "Objects",
           "alert_start": "From",
           "alert_end": "Until",
+          "alert_away": "Outside the hours, when nobody is home",
           "alert_delay": "Delay between alerts"
         },
         "data_description": {
           "alert_phones": "Leave empty to send no notification.",
           "alert_cameras": "Leave empty for all cameras.",
           "alert_objects": "Leave empty for Frigate's alerts (a person or a car by default). Chosen objects are sent even when Frigate only lists them as detections, if Frigate tracks them. Another Frigate label, such as package with Frigate+, can be typed in.",
-          "alert_start": "With the end time, alerts are only sent in this range (local time, it may span midnight). Leave both empty for all day.",
+          "alert_start": "With the end time, alerts are sent in this range, e.g. the night (local time, it may span midnight). Leave both empty for all day.",
           "alert_end": "End of the range, excluded.",
-          "alert_delay": "Minutes without a new notification from a camera after one is sent. 0 for none."
+          "alert_away": "Outside the range, alerts are also sent while no person of Home Assistant is in the home zone (from the phones' location).",
+          "alert_delay": "Minutes without a new notification of the same object, from any camera: a person passing several cameras gives one alert, a car is still sent. 0 for none."
         }
       }
     },

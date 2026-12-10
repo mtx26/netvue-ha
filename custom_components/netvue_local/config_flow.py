@@ -13,13 +13,13 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
-    NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectOptionDict, SelectSelector,
+    BooleanSelector, NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectOptionDict, SelectSelector,
     SelectSelectorConfig, SelectSelectorMode, TextSelector, TextSelectorConfig, TextSelectorType,
     TimeSelector,
 )
 
 from .alerts import (
-    CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
+    CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
     CONF_ALERT_PHONES, CONF_ALERT_START, available_phones,
 )
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
@@ -156,6 +156,7 @@ class AlertsOptionsFlow(OptionsFlow):
                     translation_key=CONF_ALERT_OBJECTS)),
                 vol.Optional(CONF_ALERT_START): TimeSelector(),
                 vol.Optional(CONF_ALERT_END): TimeSelector(),
+                vol.Optional(CONF_ALERT_AWAY): BooleanSelector(),
                 vol.Optional(CONF_ALERT_DELAY): NumberSelector(NumberSelectorConfig(
                     min=0, max=120, step=1, unit_of_measurement="min",
                     mode=NumberSelectorMode.BOX)),
