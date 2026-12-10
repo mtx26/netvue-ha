@@ -139,6 +139,52 @@ Règles :
 Pour des caméras déjà présentes dans HA avant l'installation de Frigate,
 recharger Netvue Local.
 
+Les caméras ajoutées ainsi ont deux masques de mouvement, sur l'horloge (en
+haut à gauche) et le logo Netvue (en haut à droite) : ils changent l'image
+chaque seconde, et Frigate les prendrait pour du mouvement.
+
+### Zones et fausses détections
+
+Sans zone, tout ce que voit la caméra peut donner une alerte : une voiture
+dans la rue, un voisin, une voiture garée redétectée chaque fois qu'on passe
+devant. Dans Frigate, **Paramètres > Masques et zones**, dessiner une zone sur
+le terrain seulement, puis la rendre obligatoire pour les alertes :
+
+```yaml
+cameras:
+  entree:
+    zones:
+      terrain:
+        coordinates: 0.16,0.49,0.355,0.475,0.355,0.517,0.778,0.651,0.634,0.738,0.634,1,0.17,1
+    review:
+      alerts:
+        required_zones: [terrain]
+```
+
+Un objet hors des zones devient une simple détection, que Netvue Local ne
+notifie pas (sauf objets choisis). Une zone peut ne compter que certains
+objets (`objects: [car]`) : par exemple une zone au portail pour les
+voitures, que les voitures garées n'atteignent pas, et une zone sur la cour
+pour les personnes. Frigate refuse une zone du même nom qu'une caméra.
+
+En infrarouge par brouillard, le modèle gratuit de Frigate a pris une voiture
+entière pour une personne, et son coffre ouvert pour une autre voiture. Un
+filtre de taille écarte le premier cas sur une caméra proche des voitures :
+
+```yaml
+cameras:
+  garage:
+    objects:
+      filters:
+        person:
+          max_area: 0.3  # plus de 30 % de l'image : pas une personne
+```
+
+YOLOv9 (`s` et `t`, 320×320, OpenVINO sur CPU) a été comparé au modèle
+gratuit sur 229 objets réels des caméras : pas plus de vraies personnes
+trouvées ni de fausses écartées, pour 60 à 100 ms par image au lieu de 13 ms
+sur un Ryzen 3 5400U. Le modèle par défaut est gardé.
+
 ## Alertes sur les téléphones
 
 Netvue Local peut envoyer chaque alerte Frigate d'une caméra Netvue aux
@@ -187,7 +233,15 @@ La description IA d'une personne arrive ensuite (10 à 30 s) :
 - l'alerte déjà envoyée prend ce texte, **sans sonner** ;
 - si elle commence par « Livraison : », le téléphone **sonne**, une fois par
   alerte, même si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les
-  étapes 1 et 4 s'appliquent.
+  étapes 1 et 4 s'appliquent ;
+- si elle commence par « Aucune personne », la détection était fausse :
+  l'alerte est **retirée** des téléphones si elle ne montrait que des
+  personnes et qu'aucune description n'y a vu quelqu'un. Rien ne va au
+  journal.
+
+Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
+(« Caméra hors ligne »), à toute heure, puis son retour, sans son. Les
+**Caméras** cochées s'appliquent ; les heures, la présence et le délai non.
 
 Le parcours complet, de la détection Frigate au téléphone :
 
@@ -201,7 +255,7 @@ flowchart TD
     A4 -- "person ou car" --> A5["alerte"]
     A4 -- "autre objet" --> A6["détection"]
     A5 & A6 --> A7[/"MQTT frigate/reviews<br/>new, update, end"/]
-    A3 -- "person : 10 mises à jour<br/>ou fin du suivi" --> G1["Gemini décrit en français<br/>« Livraison : » si colis ou livreur"]
+    A3 -- "person : 10 mises à jour" --> G1["Gemini décrit en français<br/>« Livraison : » si colis ou livreur<br/>« Aucune personne » si personne"]
     G1 --> A8[/"MQTT frigate/tracked_object_update"/]
   end
 
@@ -224,8 +278,8 @@ flowchart TD
     R8 -- non --> S1
     R8 -- oui --> R9{"Parmi les Caméras cochées ?<br/>vide = toutes"}
     R9 -- non --> S1
-    R9 -- oui --> RV["Note l'heure de ses objets"]
-    RV --> R10{"⑤ Revue déjà notifiée ?"}
+    R9 -- oui --> RH["Note l'heure de ses objets"]
+    RH --> R10{"⑤ Revue déjà notifiée ?"}
     R10 -- oui --> R13
     R10 -- non --> R11{"⑥ Un objet de la revue non vu<br/>depuis le délai, toutes caméras ?"}
     R11 -- non --> S1
@@ -236,7 +290,11 @@ flowchart TD
   subgraph DS["Netvue Local : description reçue"]
     A8 --> D1{"Type description, texte non vide,<br/>caméra Netvue ?"}
     D1 -- non --> S2(["Rien"])
-    D1 -- oui --> D2["Journal de HA"]
+    D1 -- oui --> DN{"Aucune personne ?"}
+    DN -- oui --> DN1{"Téléphone coché, alerte envoyée,<br/>que des personnes, pas encore décrite ?"}
+    DN1 -- non --> S2
+    DN1 -- oui --> DN2["Notification retirée<br/>clear_notification"]
+    DN -- non --> D2["Journal de HA"]
     D2 --> D3{"① Un téléphone coché ?"}
     D3 -- non --> S2
     D3 -- oui --> D4["tag = revue notifiée de l'objet,<br/>sinon l'objet lui-même"]
@@ -284,8 +342,8 @@ Prérequis et limites :
 Frigate peut faire décrire chaque personne par une IA générative ; Netvue
 Local remplace alors le texte de la notification déjà reçue (« person ») par
 cette description, sans faire sonner le téléphone une deuxième fois. La
-description arrive après quelques secondes de mouvement, puis à nouveau,
-complétée, quand la personne est partie. Les images envoyées à l'IA quittent
+description arrive après quelques secondes de mouvement, une fois par
+personne. Les images envoyées à l'IA quittent
 le réseau local si le fournisseur est dans le cloud.
 
 Avec Google Gemini :
@@ -331,8 +389,9 @@ Avec Google Gemini :
        enabled: true
        objects: [person]
        send_triggers:
-         # Première description après 10 images en mouvement, sans attendre
-         # que la personne parte.
+         # Une description par personne, après 10 images en mouvement, sans
+         # attendre qu'elle parte : une seconde, à la fin, referait le texte.
+         tracked_object_end: false
          after_significant_updates: 10
        object_prompts:
          person: >-
@@ -343,15 +402,32 @@ Avec Google Gemini :
            outil), vélo ou véhicule. Ne dis rien de ce qui est absent, ne
            décris pas ses vêtements et n'invente rien que les images ne
            montrent pas. Commence par « Livraison : » seulement si un colis,
-           ou une tenue de livreur ou de facteur, est clairement visible.
+           ou une tenue de livreur ou de facteur, est clairement visible. Si
+           aucune personne n'est visible, réponds seulement « Aucune personne ».
    ```
 
 Le flux HD n'améliore pas nettement les descriptions : Frigate découpe la
-personne dans les images de détection (sous-flux 640×360), et c'est le flou de
-mouvement, pas la définition, qui limite les détails. Mesuré sur le garage :
-décoder le flux HD coûte 7 % d'un cœur contre 1 % pour le sous-flux, et la
-détection en 1080p demanderait environ 60 Mo de `/dev/shm` par caméra (256 Mo
-dans la stack) ; à réserver aux objets lointains ou petits.
+personne dans les images de détection, et c'est le flou de mouvement, pas la
+définition, qui limite les détails. Détecter sur le flux HD en 1280×720 donne
+en revanche des captures de notification plus nettes et voit les objets plus
+petits. Mesuré : décoder le flux HD coûte 8 % d'un cœur par caméra contre 1 %
+pour le sous-flux, et environ 30 Mo de `/dev/shm` par caméra (256 Mo dans la
+stack) :
+
+```yaml
+cameras:
+  garage:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2
+          roles: [detect, record]
+    detect:
+      width: 1280
+      height: 720
+```
+
+Une caméra réglée en « SD seulement » n'a pas de flux HD : elle reste en
+640×360.
 
 Chaque description entre aussi dans le **journal** de Home Assistant, sur
 l'entité caméra, même sans téléphone choisi : **Journal**, ou l'historique de
@@ -372,7 +448,7 @@ puis, après le redémarrage, remettre `reindex: false`. La recherche se fait
 dans **Explorer**. Le modèle (jina-clip-v1, téléchargé au premier démarrage)
 occupe environ 1,5 Go de mémoire.
 
-Chaque personne coûte deux requêtes, de l'ordre d'un dixième de centime avec
+Chaque personne coûte une requête, de l'ordre d'un dixième de centime avec
 `gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), Frigate
 réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte,
 elle, est déjà partie. Les descriptions apparaissent aussi dans Frigate

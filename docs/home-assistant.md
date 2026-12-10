@@ -150,8 +150,11 @@ navigateur et l'iPhone, sur le LAN puis en 4G par TURN (voir
 
 ## Exemple : alerte « caméra indisponible »
 
-Le capteur **Caméra indisponible** sert directement de déclencheur. Un délai
-évite les fausses alertes pendant une reconnexion courte :
+Netvue Local notifie déjà les téléphones choisis pour les alertes Frigate quand le flux
+reste coupé 5 minutes (voir [Frigate](./frigate.md#ordre-des-vérifications)).
+Pour un autre délai ou un autre service, le capteur **Caméra indisponible**
+sert directement de déclencheur. Un délai évite les fausses alertes pendant
+une reconnexion courte :
 
 ```yaml
 alias: Alerte caméra Entrée indisponible

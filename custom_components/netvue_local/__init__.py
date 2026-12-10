@@ -13,7 +13,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
-from .alerts import async_setup_alerts
+from .alerts import async_setup_alerts, setup_offline_alerts
 from .bridge_api import BridgeError, async_delete_camera
 from .const import CONF_HOST, CONF_TURN_API_TOKEN, DOMAIN
 from .coordinator import NetvueCoordinator, async_apply_turn, entry_settings
@@ -50,6 +50,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(hass, async_setup_alerts(hass, entry), f"{DOMAIN}_alerts")
+    setup_offline_alerts(hass, entry)
     cameras = [entry.subentries[subentry_id] for subentry_id in coordinator.cameras]
     entry.async_create_task(hass, async_add_to_frigate(hass, entry, cameras), f"{DOMAIN}_frigate")
     return True

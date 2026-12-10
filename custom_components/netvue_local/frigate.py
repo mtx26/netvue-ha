@@ -45,6 +45,12 @@ def frigate_name(camera: ConfigSubentry) -> str:
 
 # Objects Frigate tracks on the cameras it gets, offered for the phone alerts.
 TRACKED_OBJECTS = ["person", "car", "dog", "cat"]
+# The camera's clock (top left) and logo (top right) change the image every
+# second; without masks, Frigate takes them for motion.
+MOTION_MASKS = {
+    "timestamp": {"friendly_name": "Timestamp", "coordinates": "0.02,0.02,0.37,0.02,0.37,0.13,0.02,0.13"},
+    "logo": {"friendly_name": "Netvue logo", "coordinates": "0.8,0.02,0.98,0.02,0.98,0.13,0.8,0.13"},
+}
 
 
 def frigate_camera(title: str, name: str, stream_url: str) -> dict:
@@ -62,6 +68,7 @@ def frigate_camera(title: str, name: str, stream_url: str) -> dict:
         },
         "detect": {"width": 640, "height": 360, "fps": 5},
         "objects": {"track": TRACKED_OBJECTS},
+        "motion": {"mask": MOTION_MASKS},
     }
     if title != name:
         camera["friendly_name"] = title

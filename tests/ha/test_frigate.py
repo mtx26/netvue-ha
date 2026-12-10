@@ -100,6 +100,12 @@ class FrigateTests(HassTestCase):
                     },
                     "detect": {"width": 640, "height": 360, "fps": 5},
                     "objects": {"track": ["person", "car", "dog", "cat"]},
+                    "motion": {"mask": {
+                        "timestamp": {"friendly_name": "Timestamp", "coordinates":
+                                      "0.02,0.02,0.37,0.02,0.37,0.13,0.02,0.13"},
+                        "logo": {"friendly_name": "Netvue logo", "coordinates":
+                                 "0.8,0.02,0.98,0.02,0.98,0.13,0.8,0.13"},
+                    }},
                     "friendly_name": "Entrée",
                 }}},
             }, {}),

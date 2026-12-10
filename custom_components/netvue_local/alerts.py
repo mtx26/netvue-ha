@@ -5,7 +5,9 @@ bridge's options (cameras, objects, hours, delay between alerts), it goes to
 every phone (Home Assistant Companion app) chosen there, with the snapshot
 served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
-the camera, and replaces the text of the object's notification.
+the camera, and replaces the text of the object's notification; an alert whose
+person the AI does not see is withdrawn. A camera whose stream stays down is
+notified too, then its return.
 """
 
 from datetime import datetime, time, timedelta
@@ -41,6 +43,14 @@ REVIEWS_TOPIC = "frigate/reviews"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
 # How Frigate's person prompt starts a description showing a parcel (docs/frigate.md).
 DELIVERY = "Livraison"
+# How it answers when no person is visible: the detection was a false positive.
+NOBODY = "Aucune personne"
+# A camera down this long is notified; a reconnection usually takes less.
+OFFLINE_AFTER = timedelta(minutes=5)
+OFFLINE_MESSAGES = {
+    "en": ("Camera offline", "Camera back online"),
+    "fr": ("Caméra hors ligne", "Caméra de nouveau en ligne"),
+}
 # Reviews and objects remembered for their descriptions; enough for the
 # reviews in progress at once.
 REMEMBERED = 100
@@ -67,6 +77,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     reviews: dict[str, str] = {}  # Frigate object id: review id notified
     last_seen: dict[str, datetime] = {}  # by object, of any camera: one delay groups them
     delivered: dict[str, bool] = {}  # tags of the notifications that rang for a delivery
+    people_only: dict[str, bool] = {}  # notified reviews showing only people
+    described: dict[str, bool] = {}  # tags whose text an AI description replaced
 
     @callback
     def review_received(message: mqtt.ReceiveMessage) -> None:
@@ -93,6 +105,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             if not calm:
                 return
             _remember(notified, review_id, notification)
+            if set(kinds) == {"person"}:
+                _remember(people_only, review_id, True)
             _send(hass, entry, phones, notification)
         # Objects may join the review after its notification.
         for object_id in detections:
@@ -110,11 +124,18 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if update.get("type") != "description" or not description or camera is None:
             return
         camera_id, subentry = camera
+        tag = reviews.get(object_id, object_id)
+        phones = entry.options.get(CONF_ALERT_PHONES)
+        if description.startswith(NOBODY):
+            # Withdrawn unless the alert shows other objects or a person the AI saw.
+            if phones and tag in notified and tag in people_only and tag not in described:
+                _send(hass, entry, phones, {"message": "clear_notification",
+                                            "data": {"tag": tag}})
+            return
         logbook.async_log_entry(hass, subentry.title, description, DOMAIN,
                                 _camera_entity(hass, entry, camera_id))
-        if not (phones := entry.options.get(CONF_ALERT_PHONES)):
+        if not phones:
             return
-        tag = reviews.get(object_id, object_id)
         notification = notified.get(tag)
         delivery = description.startswith(DELIVERY) and tag not in delivered
         if notification is None:
@@ -126,6 +147,7 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 "group": f"frigate-{update['camera']}", "tag": tag,
                 "image": f"/api/frigate/notifications/{object_id}/snapshot.jpg"}}
             _remember(notified, tag, notification)
+        _remember(described, tag, True)
         if delivery:
             _remember(delivered, tag, True)
             quiet = {}
@@ -138,6 +160,41 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     entry.async_on_unload(await mqtt.async_subscribe(hass, REVIEWS_TOPIC, review_received))
     entry.async_on_unload(
         await mqtt.async_subscribe(hass, DESCRIPTIONS_TOPIC, description_received))
+
+
+def setup_offline_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Notify the chosen phones when a camera's stream stays down, then when it is back."""
+    coordinator = entry.runtime_data
+    down_since: dict[str, datetime] = {}
+    notified: set[str] = set()
+    offline, online = OFFLINE_MESSAGES.get(hass.config.language.split("-")[0],
+                                           OFFLINE_MESSAGES["en"])
+
+    @callback
+    def cameras_updated() -> None:
+        now = dt_util.utcnow()
+        options = entry.options
+        phones = options.get(CONF_ALERT_PHONES)
+        chosen = options.get(CONF_ALERT_CAMERAS)
+        for camera_id, data in (coordinator.data or {}).items():
+            if data.rtsp_available:
+                down_since.pop(camera_id, None)
+                message, quiet = online, {"push": {"interruption-level": "passive"}}
+                if camera_id not in notified:
+                    continue
+                notified.discard(camera_id)
+            else:
+                since = down_since.setdefault(camera_id, now)
+                if camera_id in notified or now - since < OFFLINE_AFTER:
+                    continue
+                notified.add(camera_id)
+                message, quiet = offline, {}
+            if phones and (not chosen or camera_id in chosen):
+                _send(hass, entry, phones, {
+                    "title": entry.subentries[camera_id].title, "message": message,
+                    "data": {"tag": f"netvue-offline-{camera_id}", **quiet}})
+
+    entry.async_on_unload(coordinator.async_add_listener(cameras_updated))
 
 
 def netvue_cameras(entry: ConfigEntry) -> dict[str, tuple[str, ConfigSubentry]]:

@@ -201,6 +201,65 @@ class AlertsTests(HassTestCase):
         alert, delivery = (sent for _, sent in self.sent)
         self.assertEqual(delivery, {**alert, "message": "Livraison : un colis devant la porte."})
 
+    async def test_an_alert_whose_person_the_ai_does_not_see_is_withdrawn(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        logged = []
+        self.hass.bus.async_listen("logbook_entry", lambda event: logged.append(event.data))
+        await self.receive(review(review_id="nobody", detections=["a"]))
+        await self.receive(review(review_id="with a car", detections=["b"],
+                                  objects=["person", "car"]))
+        await self.receive(review(review_id="described", detections=["c", "d"]))
+        for payload in (describe("a", "Aucune personne"), describe("b", "Aucune personne."),
+                        describe("c", "Une personne ouvre le portail."),
+                        describe("d", "Aucune personne")):
+            await self.receive(payload, "frigate/tracked_object_update")
+
+        withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
+        self.assertEqual(withdrawn, [{"message": "clear_notification", "data": {"tag": "nobody"}}])
+        self.assertEqual([entry["message"] for entry in logged], ["Une personne ouvre le portail."])
+
+    async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        coordinator = self.bridge_entry.runtime_data
+        start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
+        self.rtsp_available = False
+        for minutes in (0, 4, 5, 6):
+            with patch.object(alerts.dt_util, "utcnow",
+                              return_value=start + timedelta(minutes=minutes)):
+                await coordinator.async_refresh()
+        self.rtsp_available = True
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        await self.hass.async_block_till_done()
+
+        offline, back = (sent for _, sent in self.sent)
+        tag = offline["data"]["tag"]
+        self.assertEqual(offline, {"title": "Garage", "message": "Camera offline",
+                                   "data": {"tag": tag}})
+        self.assertEqual(back, {"title": "Garage", "message": "Camera back online", "data": {
+            "tag": tag, "push": {"interruption-level": "passive"}}})
+
+    async def test_an_offline_camera_not_chosen_for_alerts_is_not_notified(self):
+        await self.create_entry(name="Garage")
+        await self.create_entry(name="Jardin", host="192.168.129.1")
+        mine = self.add_phone("iPhone mtx")
+        jardin = next(camera_id for camera_id, camera in self.bridge_entry.subentries.items()
+                      if camera.title == "Jardin")
+        await self.choose_phones([mine], alert_cameras=[jardin])
+        coordinator = self.bridge_entry.runtime_data
+        start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
+        self.rtsp_available = False
+        for minutes in (0, 5):
+            with patch.object(alerts.dt_util, "utcnow",
+                              return_value=start + timedelta(minutes=minutes)):
+                await coordinator.async_refresh()
+        await self.hass.async_block_till_done()
+        self.assertEqual([sent["title"] for _, sent in self.sent], ["Jardin"])
+
     async def test_ai_descriptions_of_netvue_cameras_go_to_the_logbook(self):
         await self.create_entry(name="Garage")
         logged = []
