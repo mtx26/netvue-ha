@@ -19,7 +19,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .alerts import (
-    CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
+    CONF_ALERT_AI_WAIT, CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END,
     CONF_ALERT_PHONES, CONF_ALERT_START, available_phones,
 )
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
@@ -27,7 +27,6 @@ from .const import (
     BRIDGE_TITLE, CONF_HOST, CONF_QUALITY, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN,
     QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
 )
-from .frigate import TRACKED_OBJECTS
 from .rtsp import validate_host
 from .turn import async_get_turn_credentials
 
@@ -150,15 +149,14 @@ class AlertsOptionsFlow(OptionsFlow):
                     options=[SelectOptionDict(value=camera_id, label=camera.title)
                              for camera_id, camera in self.config_entry.subentries.items()],
                     multiple=True, mode=SelectSelectorMode.LIST)),
-                vol.Optional(CONF_ALERT_OBJECTS): SelectSelector(SelectSelectorConfig(
-                    # Others can be typed in, e.g. Frigate+'s "package".
-                    options=TRACKED_OBJECTS, multiple=True, custom_value=True,
-                    translation_key=CONF_ALERT_OBJECTS)),
                 vol.Optional(CONF_ALERT_START): TimeSelector(),
                 vol.Optional(CONF_ALERT_END): TimeSelector(),
                 vol.Optional(CONF_ALERT_AWAY): BooleanSelector(),
                 vol.Optional(CONF_ALERT_DELAY): NumberSelector(NumberSelectorConfig(
                     min=0, max=120, step=1, unit_of_measurement="min",
+                    mode=NumberSelectorMode.BOX)),
+                vol.Optional(CONF_ALERT_AI_WAIT): NumberSelector(NumberSelectorConfig(
+                    min=0, max=120, step=1, unit_of_measurement="s",
                     mode=NumberSelectorMode.BOX)),
             }), values),
         )
