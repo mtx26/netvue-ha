@@ -133,6 +133,8 @@ class AlertsTests(HassTestCase):
             {"value": "/lovelace/0", "label": "Overview"},
         ])
         self.assertTrue(selector["custom_value"])
+        # The help text shows "{camera}" literally, not as a missing value.
+        self.assertEqual(result["description_placeholders"], {"camera": "{camera}"})
 
     async def test_frigate_starting_checks_the_camera_names_again(self):
         cam = await self.create_entry(name="Garage")

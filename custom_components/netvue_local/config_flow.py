@@ -142,6 +142,8 @@ class AlertsOptionsFlow(OptionsFlow):
             errors["base"] = "mqtt_required"
         return self.async_show_form(
             step_id="init", errors=errors or None,
+            # Shown as is: "{camera}" is what the page typed in contains.
+            description_placeholders={"camera": "{camera}"},
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
                 vol.Optional(CONF_ALERT_PHONES): SelectSelector(SelectSelectorConfig(
                     options=[SelectOptionDict(value=service, label=name)
