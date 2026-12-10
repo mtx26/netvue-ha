@@ -89,10 +89,31 @@ class AlertsTests(HassTestCase):
         expected = {
             "title": "Garage", "message": "person, car",
             "data": {"group": "frigate-garage", "tag": "1733-abc",
-                     "image": "/api/frigate/notifications/1733.5-xyz/snapshot.jpg"},
+                     "image": "/api/frigate/notifications/1733.5-xyz/snapshot.jpg",
+                     # Touching it opens the alert's clip.
+                     "url": "/api/frigate/notifications/1733.5-xyz/garage/clip.mp4",
+                     "clickAction": "/api/frigate/notifications/1733.5-xyz/garage/clip.mp4"},
         }
         self.assertEqual(sorted(self.sent, key=lambda sent: sent[0]),
                          [(mine, expected), (other, expected)])
+
+    async def test_touching_an_alert_opens_the_chosen_page_for_its_camera(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        page = "/dashboard-camera/0?advanced-camera-card-action.camera_select=camera.{camera}"
+        await self.choose_phones([mine], alert_url=page)
+        await self.receive(review())
+        url = "/dashboard-camera/0?advanced-camera-card-action.camera_select=camera.garage"
+        (_, sent), = self.sent
+        self.assertEqual((sent["data"]["url"], sent["data"]["clickAction"]), (url, url))
+
+    async def test_frigate_starting_checks_the_camera_names_again(self):
+        cam = await self.create_entry(name="Garage")
+        with patch.object(alerts, "async_follow_renames", AsyncMock()) as follow:
+            await self.receive("offline", "frigate/available")
+            follow.assert_not_called()
+            await self.receive("online", "frigate/available")
+        follow.assert_awaited_once_with(self.hass, cam.entry)
 
     async def test_no_phone_chosen_sends_nothing(self):
         await self.create_entry(name="Garage")
@@ -187,7 +208,10 @@ class AlertsTests(HassTestCase):
         self.assertEqual(delivery, {"title": "Garage",
                                     "message": "Livraison : un livreur dépose un colis.",
                                     "data": {"group": "frigate-garage", "tag": "a",
-                                             "image": "/api/frigate/notifications/a/snapshot.jpg"}})
+                                             "image": "/api/frigate/notifications/a/snapshot.jpg",
+                                             "url": "/api/frigate/notifications/a/garage/clip.mp4",
+                                             "clickAction":
+                                                 "/api/frigate/notifications/a/garage/clip.mp4"}})
         # It rings once: a new description of it only updates the text.
         self.assertEqual(again["data"]["push"], {"interruption-level": "passive"})
 
@@ -271,6 +295,17 @@ class AlertsTests(HassTestCase):
         # Answered before the wait: the timers of the other alerts are cancelled.
         for index in (0, 1, 3):
             timers[index][1].assert_called_once_with()
+
+    async def test_objects_not_chosen_do_not_stop_the_wait_for_the_ai(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_objects=["person"], alert_ai_wait=30)
+        with patch.object(alerts, "async_call_later", return_value=Mock()):
+            await self.receive(review(review_id="parked car", detections=["a", "b"],
+                                      objects=["person", "car"]))
+            await self.receive(describe("a", "Aucune personne"), "frigate/tracked_object_update")
+            await self.receive(describe("b", "Aucune personne"), "frigate/tracked_object_update")
+        self.assertEqual(self.sent, [])
 
     async def test_an_alert_the_ai_found_false_does_not_hold_the_next_ones_back(self):
         await self.create_entry(name="Garage")
@@ -395,7 +430,7 @@ class AlertsTests(HassTestCase):
     async def test_unloading_the_bridge_stops_listening(self):
         await self.create_entry(name="Garage")
         self.assertEqual([topic for topic, _ in self.listeners],
-                         ["frigate/reviews", "frigate/tracked_object_update"])
+                         ["frigate/available", "frigate/reviews", "frigate/tracked_object_update"])
         await self.hass.config_entries.async_unload(self.bridge_entry.entry_id)
         self.assertEqual(self.listeners, [])
 

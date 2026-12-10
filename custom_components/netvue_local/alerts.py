@@ -7,7 +7,8 @@ served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
 the camera, and replaces the text of the object's notification. A person's
 alert can wait for its description; if the AI sees nobody, it is not sent, or
-withdrawn. A camera whose stream stays down is notified too, then its return.
+withdrawn. Touching a notification opens the chosen page, or the alert's clip.
+A camera whose stream stays down is notified too, then its return.
 """
 
 from datetime import datetime, time, timedelta
@@ -24,7 +25,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util, slugify
 
 from .const import DOMAIN
-from .frigate import frigate_name
+from .frigate import async_follow_renames, frigate_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,10 +41,14 @@ CONF_ALERT_AWAY = "alert_away"
 CONF_ALERT_DELAY = "alert_delay"  # minutes between two alerts of an object, any camera
 # Seconds an alert showing only people waits for the AI's description.
 CONF_ALERT_AI_WAIT = "alert_ai_wait"
+# Page opened by touching a notification; "{camera}" stands for the camera's
+# name in Frigate.
+CONF_ALERT_URL = "alert_url"
 # shortcut: Frigate's default MQTT topic prefix; read it from the Frigate
 # integration if someone changes it.
 REVIEWS_TOPIC = "frigate/reviews"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
+AVAILABLE_TOPIC = "frigate/available"
 # How Frigate's person prompt starts a description showing a parcel (docs/frigate.md).
 DELIVERY = "Livraison"
 # How it answers when no person is visible: the detection was a false positive.
@@ -177,7 +182,8 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             # A delivery is sent even when the hours, presence or delay held its alert back.
             notification = {"title": subentry.title, "data": {
                 "group": f"frigate-{update['camera']}", "tag": tag,
-                "image": f"/api/frigate/notifications/{object_id}/snapshot.jpg"}}
+                "image": f"/api/frigate/notifications/{object_id}/snapshot.jpg",
+                **_tap(entry, update["camera"], object_id)}}
             _remember(alerts, tag, notification)
         if delivery:
             _remember(delivered, tag, True)
@@ -188,7 +194,16 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         send(tag, {**notification, "message": description,
                    "data": {**notification["data"], **quiet}})
 
+    @callback
+    def frigate_available(message: mqtt.ReceiveMessage) -> None:
+        # Renaming a camera in Frigate restarts it; the retained message also
+        # covers a rename while Home Assistant was stopped.
+        if message.payload == "online":
+            entry.async_create_task(hass, async_follow_renames(hass, entry),
+                                    f"{DOMAIN}_frigate_names")
+
     entry.async_on_unload(lambda: [cancel() for cancel in waiting.values()])
+    entry.async_on_unload(await mqtt.async_subscribe(hass, AVAILABLE_TOPIC, frigate_available))
     entry.async_on_unload(await mqtt.async_subscribe(hass, REVIEWS_TOPIC, review_received))
     entry.async_on_unload(
         await mqtt.async_subscribe(hass, DESCRIPTIONS_TOPIC, description_received))
@@ -274,8 +289,8 @@ def nobody_home(hass: HomeAssistant) -> bool:
 def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
     """Notification of a review of a Netvue camera matching the bridge's options, else None.
 
-    The ids of the review's Frigate objects are under "detections", and their labels
-    under "objects", to remove before sending.
+    The ids of the review's Frigate objects are under "detections", and the labels of
+    those among the chosen objects under "objects", to remove before sending.
 
     Without chosen objects, Frigate's alerts match (a detection matches once
     Frigate promotes it); with chosen objects, any review showing one of them.
@@ -310,12 +325,23 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
         "message": ", ".join(objects) or frigate_camera,
         "data": {"group": f"frigate-{frigate_camera}", "tag": review_id},
         "detections": detections,
-        "objects": list(objects),
+        # Only the chosen objects decide the delay and the wait for the AI.
+        "objects": [name for name in objects if not wanted or name in wanted],
     }
     if detections:
         notification["data"]["image"] = (
             f"/api/frigate/notifications/{detections[0]}/snapshot.jpg")
+        notification["data"].update(_tap(entry, frigate_camera, detections[0]))
     return notification
+
+
+def _tap(entry: ConfigEntry, frigate_camera: str, object_id: str) -> dict:
+    """What touching the notification opens, on iOS (url) and Android (clickAction)."""
+    if page := entry.options.get(CONF_ALERT_URL):
+        url = page.replace("{camera}", frigate_camera)
+    else:
+        url = f"/api/frigate/notifications/{object_id}/{frigate_camera}/clip.mp4"
+    return {"url": url, "clickAction": url}
 
 
 async def _async_notify(hass: HomeAssistant, phone: str, notification: dict) -> None:

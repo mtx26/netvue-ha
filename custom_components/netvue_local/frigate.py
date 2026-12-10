@@ -5,7 +5,8 @@ bridge stream Frigate already reads, under any name, is left alone, and a camera
 is offered only once: one removed from Frigate later does not come back. When a
 camera's address changes, its Frigate camera and go2rtc stream follow it; nothing
 else is ever changed or removed in Frigate. The camera's name in Frigate, given
-or found, is kept to match Frigate's alerts.
+or found, is kept to match Frigate's alerts, and found again by its bridge stream
+each time Frigate starts, in case the camera was renamed there.
 """
 
 import asyncio
@@ -117,23 +118,10 @@ async def async_add_to_frigate(
     and point it at the new address of the cameras that moved."""
     cameras = [camera for camera in cameras
                if camera.data.get(CONF_FRIGATE_HOST) != camera.data[CONF_HOST]]
-    # shortcut: with several Frigate servers, only the first one gets the cameras.
-    frigate = next(iter(hass.config_entries.async_entries(
-        FRIGATE_DOMAIN, include_ignore=False, include_disabled=False)), None)
-    url = frigate and str(frigate.data.get("url") or "").rstrip("/")
-    if not cameras or not url:
+    frigate = _frigate_entry(hass)
+    if not cameras or frigate is None:
         return
-    session = async_get_clientsession(hass)
-
-    async def request(method: str, path: str, **kwargs) -> dict:
-        async with session.request(method, f"{url}/api/{path}", **kwargs) as response:
-            if response.status != 200:
-                raise FrigateError(f"{method} /api/{path}: HTTP {response.status}")
-            data = await response.json(content_type=None)
-            if not isinstance(data, dict):
-                raise FrigateError(f"{method} /api/{path}: invalid response")
-            return data
-
+    request = _requester(hass, frigate)
     # Each camera starts from Frigate's configuration as the previous one left it.
     added = [await (_async_move_camera if camera.data.get(CONF_FRIGATE_OFFERED)
                     else _async_add_camera)(hass, entry, camera, request)
@@ -256,6 +244,49 @@ async def _async_move_camera(
     _remember(hass, entry, camera, {
         CONF_FRIGATE_CAMERA: name, CONF_FRIGATE_HOST: camera.data[CONF_HOST]})
     return False
+
+
+async def async_follow_renames(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Find each camera offered to Frigate again by its bridge stream, under a new name."""
+    if (frigate := _frigate_entry(hass)) is None:
+        return
+    try:
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            config = await _requester(hass, frigate)("GET", "config")
+    except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
+        _LOGGER.warning("Frigate's camera names were not checked (%s)", exc)
+        return
+    for camera in list(entry.subentries.values()):
+        if not camera.data.get(CONF_FRIGATE_OFFERED) or CONF_HOST not in camera.data:
+            continue
+        reading = _camera_reading(config, stream_name_for_host(camera.data[CONF_HOST]))
+        if reading not in (None, frigate_name(camera)):
+            _LOGGER.info("Camera %s is now %s in Frigate", camera.title, reading)
+            _remember(hass, entry, camera, {CONF_FRIGATE_CAMERA: reading})
+
+
+def _frigate_entry(hass: HomeAssistant) -> ConfigEntry | None:
+    # shortcut: with several Frigate servers, only the first one gets the cameras.
+    frigate = next(iter(hass.config_entries.async_entries(
+        FRIGATE_DOMAIN, include_ignore=False, include_disabled=False)), None)
+    return frigate if frigate and frigate.data.get("url") else None
+
+
+def _requester(hass: HomeAssistant, frigate: ConfigEntry) -> Callable[..., Awaitable[dict]]:
+    """Frigate API calls at the URL of its integration, returning the JSON object."""
+    url = str(frigate.data["url"]).rstrip("/")
+    session = async_get_clientsession(hass)
+
+    async def request(method: str, path: str, **kwargs) -> dict:
+        async with session.request(method, f"{url}/api/{path}", **kwargs) as response:
+            if response.status != 200:
+                raise FrigateError(f"{method} /api/{path}: HTTP {response.status}")
+            data = await response.json(content_type=None)
+            if not isinstance(data, dict):
+                raise FrigateError(f"{method} /api/{path}: invalid response")
+            return data
+
+    return request
 
 
 def _remember(hass: HomeAssistant, entry: ConfigEntry, camera: ConfigSubentry,

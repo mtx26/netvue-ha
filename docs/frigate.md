@@ -203,6 +203,7 @@ tous les téléphones cochés :
 | **Hors de ces heures, quand la maison est vide** | En dehors de la plage, alertes aussi quand aucune personne de HA n'est dans la zone Maison (localisation des téléphones ; état inconnu = maison vide, pour ne rien manquer). Exemple : plage `21:00` → `08:00` et option cochée = la nuit toujours, le jour seulement en l'absence de tous | Désactivé |
 | **Délai entre deux alertes** | Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant le garage puis le jardin, ou qui travaille une heure au garage, donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets n'a pas été vu depuis le délai | `0`, sans délai |
 | **Attente de la description de l'IA** | Secondes pendant lesquelles une alerte ne montrant que des personnes attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps (IA en panne, personne immobile), elle part quand même. `30` convient avec Gemini | `0`, alerte immédiate |
+| **Page ouverte en touchant une alerte** | Page de HA ouverte au toucher de la notification ; `{camera}` y devient le nom de la caméra dans Frigate. Avec une carte Advanced Camera Card montrant les caméras Frigate, sur la dernière revue de la caméra : `/dashboard-camera/0?advanced-camera-card-action.camera_select=camera.{camera}&advanced-camera-card-action.review` | La vidéo Frigate de l'alerte |
 
 ### Ordre des vérifications
 
@@ -216,13 +217,14 @@ première qui échoue arrête tout, sans notification :
    alerte Frigate.
 4. **Caméra** : une caméra Netvue, parmi les **Caméras** cochées.
 5. **Première fois** : la revue n'a pas déjà été notifiée.
-6. **Délai** : l'un des objets de la revue n'a été vu par aucune caméra
+6. **Délai** : l'un des objets de la revue (parmi les **Objets** choisis,
+   s'il y en a) n'a été vu par aucune caméra
    depuis le **Délai entre deux alertes**. Chaque revue qui passe les étapes
    1 à 4, notifiée ou non, renouvelle l'heure de ses objets : une activité
    continue ne donne qu'une alerte. Une revue où l'IA n'a vu personne ne
    compte plus. Cette mémoire repart de zéro au redémarrage de HA.
-7. **Attente de l'IA** : une revue ne montrant que des personnes attend la
-   description, au plus l'**Attente de la description de l'IA** ; sans elle,
+7. **Attente de l'IA** : une revue ne montrant que des personnes (parmi les
+   **Objets** choisis, s'il y en a) attend la description, au plus l'**Attente de la description de l'IA** ; sans elle,
    la notification part à la fin de l'attente. Un autre objet qui rejoint la
    revue la fait partir aussitôt.
 
@@ -332,7 +334,10 @@ pas les colis ni les livreurs : il faut un modèle
 Une caméra est reconnue par son nom dans Frigate : celui que Netvue Local lui
 a donné, ou celui sous lequel il l'a trouvée en lisant le flux du pont (pour
 une source go2rtc, le nom du flux go2rtc) ; renommer ensuite la caméra dans
-HA ne coupe pas ses alertes. Une caméra dont ce nom n'est pas connu (proposée
+HA ne coupe pas ses alertes. À chaque démarrage de Frigate (message MQTT
+`frigate/available`), Netvue Local retrouve chaque caméra par le flux du pont
+qu'elle lit : une caméra renommée dans Frigate, ce qui le redémarre, garde ses
+alertes. Une caméra dont ce nom n'est pas connu (proposée
 par une version antérieure, Frigate absent, nom déjà pris) est reconnue par le
 nom tiré de celui de HA (`Entrée` → `entree`).
 
@@ -343,14 +348,15 @@ Prérequis et limites :
   formulaire **Configurer** l'indique, et le journal HA avertit au chargement
   si des téléphones sont cochés ; recharger Netvue Local après avoir
   installé MQTT ;
-- une caméra renommée dans Frigate après coup ne reçoit plus d'alertes ;
-- toucher la notification ouvre l'application, pas une page précise.
+- la carte Advanced Camera Card ouvre la dernière revue de la caméra, pas
+  forcément celle de la notification si une autre a suivi.
 
 ### Descriptions par IA (facultatif)
 
 Frigate peut faire décrire chaque personne par une IA générative ; Netvue
-Local remplace alors le texte de la notification déjà reçue (« person ») par
-cette description, sans faire sonner le téléphone une deuxième fois. La
+Local met alors cette description dans la notification : elle sonne avec, si
+l'alerte attendait l'IA (**Attente de la description de l'IA**), sinon elle
+remplace le texte déjà reçu (« person ») sans faire sonner une deuxième fois. La
 description arrive après quelques secondes de mouvement, une fois par
 personne. Les images envoyées à l'IA quittent
 le réseau local si le fournisseur est dans le cloud.
@@ -459,10 +465,9 @@ occupe environ 1,5 Go de mémoire.
 
 Chaque personne coûte une requête, de l'ordre d'un dixième de centime avec
 `gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), Frigate
-réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte,
-elle, est déjà partie. Les descriptions apparaissent aussi dans Frigate
-(**Explorer**). Une description met à jour l'alerte déjà notifiée, sans
-refaire sonner le téléphone.
+réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte
+part à la fin de l'attente, sans elle. Les descriptions apparaissent aussi dans Frigate
+(**Explorer**).
 
 **Livraisons** : une description qui commence par « Livraison : » (colis ou
 tenue de livreur visible, selon le prompt de `person`) fait sonner les

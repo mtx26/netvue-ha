@@ -8,7 +8,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentry
 
 from custom_components.netvue_local.alerts import alert_notification
-from custom_components.netvue_local.frigate import async_add_to_frigate
+from custom_components.netvue_local.frigate import async_add_to_frigate, async_follow_renames
 from harness import STREAM_NAME, HassTestCase, _free_port
 from test_alerts import review
 
@@ -133,6 +133,19 @@ class FrigateTests(HassTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(alert_notification(cam.entry, review("entree"))["title"], "Porte")
         self.assertIsNone(alert_notification(cam.entry, review("porte")))
+
+    async def test_alerts_follow_a_camera_renamed_in_frigate(self):
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        self.frigate.config = {"cameras": {"porte": {"ffmpeg": {"inputs": [
+            {"path": f"{STREAM_URL}_sd", "roles": ["detect"]}]}}}, "go2rtc": {}}
+        await async_follow_renames(self.hass, cam.entry)
+        self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
+        self.assertEqual(alert_notification(cam.entry, review("porte"))["title"], "Entrée")
+        # A camera Frigate no longer reads keeps its name.
+        self.frigate.config = {"cameras": {}, "go2rtc": {}}
+        await async_follow_renames(self.hass, cam.entry)
+        self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
 
     async def test_cameras_are_added_one_after_the_other_with_one_frigate_reload(self):
         await self.create_entry(name="Garage")
