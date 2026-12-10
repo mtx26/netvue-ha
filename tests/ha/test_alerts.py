@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant import config_entries
+from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import ServiceCall
 
 from custom_components.netvue_local import alerts
@@ -100,12 +101,38 @@ class AlertsTests(HassTestCase):
     async def test_touching_an_alert_opens_the_chosen_page_for_its_camera(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
-        page = "/dashboard-camera/0?advanced-camera-card-action.camera_select=camera.{camera}"
-        await self.choose_phones([mine], alert_url=page)
-        await self.receive(review())
-        url = "/dashboard-camera/0?advanced-camera-card-action.camera_select=camera.garage"
-        (_, sent), = self.sent
-        self.assertEqual((sent["data"]["url"], sent["data"]["clickAction"]), (url, url))
+        card = ("?advanced-camera-card-action.camera_select=camera.garage"
+                "&advanced-camera-card-action.review")
+        clip = "/api/frigate/notifications/1733.5-xyz/garage/clip.mp4"
+        for page, url in (
+            ("clip", clip),
+            # A dashboard opens on the alert's camera in an Advanced Camera Card.
+            ("/dashboard-camera/0", "/dashboard-camera/0" + card),
+            ("/lovelace/cameras?camera={camera}", "/lovelace/cameras?camera=garage"),
+        ):
+            with self.subTest(page=page):
+                self.sent.clear()
+                await self.choose_phones([mine], alert_url=page)
+                await self.receive(review(review_id=page))
+                (_, sent), = self.sent
+                self.assertEqual((sent["data"]["url"], sent["data"]["clickAction"]), (url, url))
+
+    async def test_the_dashboards_are_offered_as_pages_to_open(self):
+        await self.setup_bridge()
+        self.hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={
+            None: SimpleNamespace(url_path=None, config=None),
+            "dashboard-camera": SimpleNamespace(url_path="dashboard-camera",
+                                                config={"title": "Camera"}),
+        })
+        result = await self.hass.config_entries.options.async_init(self.bridge_entry.entry_id)
+        selector = next(value for key, value in result["data_schema"].schema.items()
+                        if key == "alert_url").config
+        self.assertEqual(selector["options"], [
+            {"value": "clip", "label": "clip"},
+            {"value": "/dashboard-camera/0", "label": "Camera"},
+            {"value": "/lovelace/0", "label": "Overview"},
+        ])
+        self.assertTrue(selector["custom_value"])
 
     async def test_frigate_starting_checks_the_camera_names_again(self):
         cam = await self.create_entry(name="Garage")

@@ -41,9 +41,14 @@ CONF_ALERT_AWAY = "alert_away"
 CONF_ALERT_DELAY = "alert_delay"  # minutes between two alerts of an object, any camera
 # Seconds an alert showing only people waits for the AI's description.
 CONF_ALERT_AI_WAIT = "alert_ai_wait"
-# Page opened by touching a notification; "{camera}" stands for the camera's
-# name in Frigate.
+# Page opened by touching a notification: the alert's clip, a dashboard, or a
+# typed page where "{camera}" stands for the camera's name in Frigate.
 CONF_ALERT_URL = "alert_url"
+ALERT_URL_CLIP = "clip"
+# Added to a dashboard: an Advanced Camera Card there shows the camera's latest
+# review (Frigate's camera entity); other dashboards ignore it.
+CARD_QUERY = ("?advanced-camera-card-action.camera_select=camera.{camera}"
+              "&advanced-camera-card-action.review")
 # shortcut: Frigate's default MQTT topic prefix; read it from the Frigate
 # integration if someone changes it.
 REVIEWS_TOPIC = "frigate/reviews"
@@ -337,10 +342,11 @@ def alert_notification(entry: ConfigEntry, payload: str) -> dict | None:
 
 def _tap(entry: ConfigEntry, frigate_camera: str, object_id: str) -> dict:
     """What touching the notification opens, on iOS (url) and Android (clickAction)."""
-    if page := entry.options.get(CONF_ALERT_URL):
-        url = page.replace("{camera}", frigate_camera)
-    else:
+    page = entry.options.get(CONF_ALERT_URL) or ALERT_URL_CLIP
+    if page == ALERT_URL_CLIP:
         url = f"/api/frigate/notifications/{object_id}/{frigate_camera}/clip.mp4"
+    else:
+        url = (page if "?" in page else page + CARD_QUERY).replace("{camera}", frigate_camera)
     return {"url": url, "clickAction": url}
 
 

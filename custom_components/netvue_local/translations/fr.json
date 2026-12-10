@@ -180,7 +180,7 @@
           "alert_away": "En dehors de la plage, les alertes sont aussi envoyées quand aucune personne de Home Assistant n'est dans la zone Maison (d'après la localisation des téléphones).",
           "alert_delay": "Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant plusieurs caméras ou reste visible donne une seule alerte, une voiture reste notifiée. 0 pour aucun délai.",
           "alert_ai_wait": "Secondes pendant lesquelles une alerte ne montrant que des personnes attend la description de l'IA de Frigate : elle sonne avec la description, ou pas du tout si l'IA ne voit personne. Sans description à temps, elle part quand même. 0 pour une alerte immédiate.",
-          "alert_url": "Une page de Home Assistant, par exemple un tableau de bord : /dashboard-camera/0. {camera} est remplacé par le nom de la caméra dans Frigate, par exemple pour une carte Advanced Camera Card qui montre les caméras de Frigate : /dashboard-camera/0?advanced-camera-card-action.camera_select=camera.{camera}&advanced-camera-card-action.review. Laisser vide pour la vidéo Frigate de l'alerte."
+          "alert_url": "La vidéo Frigate de l'alerte, ou un tableau de bord : une carte Advanced Camera Card y ouvre la caméra de l'alerte sur sa dernière revue. Une autre page de Home Assistant peut être saisie, où {camera} est le nom de la caméra dans Frigate."
         }
       }
     },
@@ -196,6 +196,11 @@
         "car": "Voiture",
         "dog": "Chien",
         "cat": "Chat"
+      }
+    },
+    "alert_url": {
+      "options": {
+        "clip": "Vidéo de l'alerte"
       }
     },
     "quality": {

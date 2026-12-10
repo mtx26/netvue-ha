@@ -6,6 +6,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import mqtt
+from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.config_entries import (
     ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow,
     SubentryFlowResult,
@@ -20,7 +21,7 @@ from homeassistant.helpers.selector import (
 
 from .alerts import (
     CONF_ALERT_AI_WAIT, CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
-    CONF_ALERT_PHONES, CONF_ALERT_START, CONF_ALERT_URL, available_phones,
+    ALERT_URL_CLIP, CONF_ALERT_PHONES, CONF_ALERT_START, CONF_ALERT_URL, available_phones,
 )
 from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
 from .const import (
@@ -163,9 +164,22 @@ class AlertsOptionsFlow(OptionsFlow):
                 vol.Optional(CONF_ALERT_AI_WAIT): NumberSelector(NumberSelectorConfig(
                     min=0, max=120, step=1, unit_of_measurement="s",
                     mode=NumberSelectorMode.BOX)),
-                vol.Optional(CONF_ALERT_URL): TextSelector(),
+                vol.Optional(CONF_ALERT_URL): SelectSelector(SelectSelectorConfig(
+                    # Another page of Home Assistant can be typed in.
+                    options=_pages(self.hass), custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN, translation_key=CONF_ALERT_URL)),
             }), values),
         )
+
+
+def _pages(hass: HomeAssistant) -> list[SelectOptionDict]:
+    """The alert's clip, then each dashboard, at its first view."""
+    lovelace = hass.data.get(LOVELACE_DATA)
+    dashboards = lovelace.dashboards.values() if lovelace else []
+    return [SelectOptionDict(value=ALERT_URL_CLIP, label=ALERT_URL_CLIP)] + sorted((
+        SelectOptionDict(value=f"/{dashboard.url_path or 'lovelace'}/0",
+                         label=(dashboard.config or {}).get("title") or "Overview")
+        for dashboard in dashboards), key=lambda page: page["label"])
 
 
 _QUALITY = SelectSelector(SelectSelectorConfig(

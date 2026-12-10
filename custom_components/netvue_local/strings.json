@@ -180,7 +180,7 @@
           "alert_away": "Outside the range, alerts are also sent while no person of Home Assistant is in the home zone (from the phones' location).",
           "alert_delay": "Minutes without a detection of the same object, from any camera, before a new alert: a person passing several cameras or staying in view gives one alert, a car is still sent. 0 for none.",
           "alert_ai_wait": "Seconds an alert showing only people waits for Frigate's AI description: it rings with the description, or not at all if the AI sees nobody. Without a description in time, it is sent anyway. 0 for an immediate alert.",
-          "alert_url": "A Home Assistant page, e.g. a dashboard: /dashboard-camera/0. {camera} is replaced by the camera's name in Frigate, e.g. for an Advanced Camera Card showing Frigate's cameras: /dashboard-camera/0?advanced-camera-card-action.camera_select=camera.{camera}&advanced-camera-card-action.review. Leave empty for the alert's Frigate clip."
+          "alert_url": "The alert's Frigate clip, or a dashboard: an Advanced Camera Card on it opens the alert's camera at its latest review. Another Home Assistant page can be typed in, where {camera} stands for the camera's name in Frigate."
         }
       }
     },
@@ -196,6 +196,11 @@
         "car": "Car",
         "dog": "Dog",
         "cat": "Cat"
+      }
+    },
+    "alert_url": {
+      "options": {
+        "clip": "Alert's clip"
       }
     },
     "quality": {
