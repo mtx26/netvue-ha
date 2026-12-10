@@ -4,6 +4,7 @@
   "after_dependencies": [
     "go2rtc",
     "logbook",
+    "lovelace",
     "mqtt"
   ],
   "codeowners": [
