@@ -163,7 +163,13 @@ commité. Rien n'est validé en réel.
   **Reconfigurer** ; si une caméra prend l'adresse d'une autre qui
   reste éteinte, rien ne bouge et le flux de cette dernière montre la
   première. Un nom affiché changé dans Frigate seul est remplacé par celui de
-  HA au chargement suivant.
+  HA au chargement suivant. Le suivi croit la découverte LAN, non
+  authentifiée, comme tout le protocole (clé locale annoncée en clair par la
+  découverte et renvoyée en clair au login, **APK**) : un appareil du LAN peut
+  annoncer le numéro d'une caméra perdue et recevoir sa session, comme il peut
+  déjà usurper son adresse. Aucune session authentifiée ne prouverait
+  l'identité ; garde-fous : IPv4 privée validée, adresse d'une autre caméra
+  configurée jamais prise, avertissement au journal, une recherche par 5 min.
 - Une caméra ajoutée sans que la recherche du pont la trouve garde un nom
   d'adresse.
 - `A=11` avant l'ACK LIVE est traitée comme fatale (**Go**) ; seul `P=[2]` en
