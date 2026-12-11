@@ -6,4 +6,5 @@ PyTurboJPEG==1.8.3
 av==19.0.2
 numpy==2.3.2
 paho-mqtt==2.1.0
+ha-ffmpeg==3.2.2
 pytest==9.2.0
