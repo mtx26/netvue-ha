@@ -26,7 +26,7 @@ RUN curl -fsSLo ffmpeg.tar.gz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.gz \
       --extra-ldflags=-static \
     && make -j"$(nproc)" ffmpeg
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && printf '%s\n' \
       'deb http://snapshot.debian.org/archive/debian/20261105T000000Z bookworm main' \
