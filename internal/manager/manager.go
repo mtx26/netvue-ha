@@ -89,15 +89,31 @@ type CameraHealth struct {
 
 type cameraSession struct {
 	Camera
-	// Serialize lifecycle operations; recheck manager.cameras after acquiring it
-	// because the session may have been deleted while waiting.
-	operationMu sync.Mutex
-	cancel      context.CancelFunc
-	done        chan struct{}
-	talkback    *netvue.LiveTalkback
-	health      *cameraHealth
-	subStream   *subStreamHealth
+	// operation serializes lifecycle operations (see lockOperation).
+	operation chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	talkback  *netvue.LiveTalkback
+	health    *cameraHealth
+	subStream *subStreamHealth
 }
+
+// lockOperation waits for the camera's other lifecycle operations, or for ctx.
+// Recheck manager.cameras afterwards: the camera may have been deleted meanwhile.
+func (session *cameraSession) lockOperation(ctx context.Context) error {
+	select {
+	case session.operation <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		session.unlockOperation()
+		return err
+	}
+	return nil
+}
+
+func (session *cameraSession) unlockOperation() { <-session.operation }
 
 type subStreamHealth struct {
 	lastFrame time.Time
@@ -136,9 +152,6 @@ func (session *cameraSession) snapshot(now time.Time) Camera {
 		camera.SubStream = status
 	}
 	health := session.health
-	if health == nil {
-		return camera
-	}
 	result := &CameraHealth{
 		State: health.state, ReconnectionCount: health.reconnections,
 		DowntimeSeconds: health.downtime.Seconds(), LastError: health.lastError,
@@ -172,7 +185,7 @@ func (manager *Manager) observeSession(session *cameraSession, done chan struct{
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if manager.cameras[session.Host] != session || session.done != done ||
-		session.State != stateSupervising || session.health == nil {
+		session.State != stateSupervising {
 		return
 	}
 	health := session.health
@@ -218,8 +231,6 @@ func (manager *Manager) observeSession(session *cameraSession, done chan struct{
 	}
 }
 
-type sessionRunner func(context.Context, string, string, string) error
-
 func (manager *Manager) observeSubStream(session *cameraSession, done chan struct{}, event netvue.SessionEvent) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
@@ -239,8 +250,7 @@ type Manager struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	source        string
-	runSession    sessionRunner
-	runObserved   func(context.Context, string, string, string, string, *netvue.LiveTalkback, func(netvue.SessionEvent)) error
+	runSession    func(context.Context, string, string, string, string, *netvue.LiveTalkback, func(netvue.SessionEvent)) error
 	runSubStream  func(context.Context, string, string, string, func(netvue.SessionEvent)) error
 	ffmpegPath    func() (string, error)
 	turn          *cloudflareTURN
@@ -257,20 +267,21 @@ type Manager struct {
 
 // New serves the camera streams on rtsp, the bridge's RTSP server.
 func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager, error) {
-	manager, err := newManager(ctx, source, netvue.RunContinuous)
+	manager, err := newManager(ctx, source)
 	if err == nil {
-		output := func(rtspURL string) netvue.RTSPOutput {
-			return netvue.RTSPOutput{Server: rtsp, Path: strings.TrimPrefix(rtspURL, "rtsp://"+defaultRTSPAddress)}
+		output := func(target, rtspURL string) netvue.RTSPOutput {
+			path := strings.TrimPrefix(rtspURL, "rtsp://"+defaultRTSPAddress)
+			return netvue.RTSPOutput{Server: rtsp, Path: path, Log: slog.With("camera", target, "stream", path)}
 		}
-		manager.runObserved = func(
+		manager.runSession = func(
 			ctx context.Context,
 			source, target, rtspURL, quality string,
 			live *netvue.LiveTalkback,
 			observe func(netvue.SessionEvent),
 		) error {
-			talk := manager.newBackchannelTalk(ctx, live)
+			main := output(target, rtspURL)
+			talk := manager.newBackchannelTalk(ctx, live, main.Log)
 			defer talk.close()
-			main := output(rtspURL)
 			main.Backchannel = talk.deliver
 			level := netvue.QualityHD
 			if quality == qualitySD {
@@ -285,7 +296,7 @@ func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager,
 			manager.runSubStream = func(
 				ctx context.Context, source, target, rtspURL string, observe func(netvue.SessionEvent),
 			) error {
-				return netvue.RunSubStream(ctx, source, target, output(rtspURL), observe)
+				return netvue.RunSubStream(ctx, source, target, output(target, rtspURL), observe)
 			}
 		}
 		manager.camerasFile = os.Getenv(camerasFileEnv)
@@ -294,10 +305,12 @@ func New(ctx context.Context, source string, rtsp *netvue.RTSPServer) (*Manager,
 }
 
 // newBackchannelTalk sends the backchannel microphone to the camera's talkback.
-func (manager *Manager) newBackchannelTalk(ctx context.Context, live *netvue.LiveTalkback) *backchannelTalk {
+func (manager *Manager) newBackchannelTalk(
+	ctx context.Context, live *netvue.LiveTalkback, log *slog.Logger,
+) *backchannelTalk {
 	// Speeches are sequential: each one sets the encoder before converting.
 	var ffmpeg string
-	return newBackchannelTalk(ctx,
+	return newBackchannelTalk(ctx, log,
 		func(ctx context.Context) (talkSink, error) {
 			path, err := manager.ffmpeg()
 			if err != nil {
@@ -307,17 +320,13 @@ func (manager *Manager) newBackchannelTalk(ctx context.Context, live *netvue.Liv
 			return live.Open(ctx)
 		},
 		func(ctx context.Context, source rtpAudioReader, sink talkSink) error {
-			return transcodeOpusToAAC(ctx, ffmpeg, source, sink)
+			return transcodeOpusToAAC(ctx, ffmpeg, source, sink, log)
 		})
 }
 
-func newManager(
-	ctx context.Context,
-	source string,
-	runSession sessionRunner,
-) (*Manager, error) {
-	if ctx == nil || runSession == nil {
-		return nil, fmt.Errorf("%w: missing context or session runner", ErrInvalidCamera)
+func newManager(ctx context.Context, source string) (*Manager, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: missing context", ErrInvalidCamera)
 	}
 	sourceIP := net.ParseIP(source)
 	if sourceIP == nil || sourceIP.To4() == nil {
@@ -333,7 +342,6 @@ func newManager(
 		ctx:           managerCtx,
 		cancel:        cancel,
 		source:        source,
-		runSession:    runSession,
 		discoverLAN:   netvue.DiscoverLANMetadata,
 		discovered:    make(map[string]netvue.DiscoveryResult),
 		cameras:       make(map[string]*cameraSession),
@@ -395,7 +403,7 @@ func (manager *Manager) addCamera(host, streamName, quality string) (Camera, boo
 
 	session := &cameraSession{Camera: Camera{
 		Host: host, StreamName: streamName, RTSPURL: rtspURL, Quality: quality, State: stateSupervising,
-	}, talkback: netvue.NewLiveTalkback()}
+	}, operation: make(chan struct{}, 1), talkback: netvue.NewLiveTalkback()}
 	discovery, discovered := manager.discovered[host]
 	if discovered {
 		manager.applyDiscoveryResultLocked(session, discovery)
@@ -406,7 +414,7 @@ func (manager *Manager) addCamera(host, streamName, quality string) (Camera, boo
 }
 
 // StartCamera starts a stopped camera; started is false if already supervising.
-func (manager *Manager) StartCamera(host string) (Camera, bool, error) {
+func (manager *Manager) StartCamera(ctx context.Context, host string) (Camera, bool, error) {
 	host, err := normalizeCameraHost(host)
 	if err != nil {
 		return Camera{}, false, err
@@ -421,8 +429,10 @@ func (manager *Manager) StartCamera(host string) (Camera, bool, error) {
 	if session == nil {
 		return Camera{}, false, ErrCameraNotFound
 	}
-	session.operationMu.Lock()
-	defer session.operationMu.Unlock()
+	if err := session.lockOperation(ctx); err != nil {
+		return Camera{}, false, err
+	}
+	defer session.unlockOperation()
 
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
@@ -593,10 +603,10 @@ func (manager *Manager) stopSession(ctx context.Context, host string, remove boo
 	if session == nil {
 		return Camera{}, false, ErrCameraNotFound
 	}
-	if err := lockCameraOperation(ctx, &session.operationMu); err != nil {
+	if err := session.lockOperation(ctx); err != nil {
 		return Camera{}, false, err
 	}
-	defer session.operationMu.Unlock()
+	defer session.unlockOperation()
 
 	manager.mu.Lock()
 	if manager.cameras[host] != session {
@@ -630,31 +640,12 @@ func (manager *Manager) stopSession(ctx context.Context, host string, remove boo
 	return session.snapshot(time.Now()), false, nil
 }
 
-func lockCameraOperation(ctx context.Context, mu *sync.Mutex) error {
-	for !mu.TryLock() {
-		timer := time.NewTimer(10 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		mu.Unlock()
-		return err
-	}
-	return nil
-}
-
 func (manager *Manager) startLocked(session *cameraSession) {
 	ctx, cancel := context.WithCancel(manager.ctx)
 	done := make(chan struct{})
 	session.cancel = cancel
 	session.done = done
-	if manager.runObserved != nil {
-		session.health = &cameraHealth{state: "reconnecting"}
-	}
+	session.health = &cameraHealth{state: "reconnecting"}
 	if manager.runSubStream != nil && session.Quality == qualityHD {
 		session.subStream = &subStreamHealth{}
 	}
@@ -688,7 +679,7 @@ func (manager *Manager) updateDiscoveryMetadata(result netvue.DiscoveryResult) {
 		return
 	}
 	manager.applyDiscoveryResultLocked(session, result)
-	manager.discovered[host] = cloneDiscoveryResult(result)
+	manager.discovered[host] = result
 }
 
 func (manager *Manager) cacheDiscoveryResults(
@@ -704,7 +695,7 @@ func (manager *Manager) cacheDiscoveryResults(
 		if _, exists := discovered[host]; exists {
 			continue
 		}
-		discovered[host] = cloneDiscoveryResult(result)
+		discovered[host] = result
 	}
 
 	cameras := make([]netvue.DiscoveryResult, 0, len(discovered))
@@ -729,59 +720,19 @@ func (manager *Manager) cacheDiscoveryResults(
 	return cameras, nil
 }
 
-func cloneDiscoveryResult(result netvue.DiscoveryResult) netvue.DiscoveryResult {
-	result.Metadata = cloneDiscoveryMetadata(result.Metadata)
-	return result
-}
-
-func cloneDiscoveryMetadata(metadata *netvue.DiscoveryMetadata) *netvue.DiscoveryMetadata {
-	if metadata == nil {
+// mergeDiscoveryMetadata keeps the serial number and firmware that a newer
+// response omits. Metadata is never modified once built: it is shared.
+func mergeDiscoveryMetadata(current, next *netvue.DiscoveryMetadata) *netvue.DiscoveryMetadata {
+	if current == nil && next == nil {
 		return nil
 	}
-	cloned := *metadata
-	if metadata.WiFiSignalLevel != nil {
-		signal := *metadata.WiFiSignalLevel
-		cloned.WiFiSignalLevel = &signal
+	var merged netvue.DiscoveryMetadata
+	if current != nil {
+		merged = *current
 	}
-	if metadata.Capabilities != nil {
-		capabilities := *metadata.Capabilities
-		if metadata.Capabilities.Audio != nil {
-			value := *metadata.Capabilities.Audio
-			capabilities.Audio = &value
-		}
-		if metadata.Capabilities.Flip != nil {
-			value := *metadata.Capabilities.Flip
-			capabilities.Flip = &value
-		}
-		if metadata.Capabilities.Light != nil {
-			value := *metadata.Capabilities.Light
-			capabilities.Light = &value
-		}
-		if metadata.Capabilities.SDCard != nil {
-			value := *metadata.Capabilities.SDCard
-			capabilities.SDCard = &value
-		}
-		cloned.Capabilities = &capabilities
-	}
-	return &cloned
-}
-
-func mergeDiscoveryMetadata(
-	current, next *netvue.DiscoveryMetadata,
-) *netvue.DiscoveryMetadata {
-	merged := cloneDiscoveryMetadata(current)
 	if next == nil {
-		if merged != nil {
-			merged.WiFiSSID = ""
-			merged.WiFiSignalLevel = nil
-			merged.Capabilities = nil
-		}
-		return merged
+		next = &netvue.DiscoveryMetadata{}
 	}
-	if merged == nil {
-		merged = &netvue.DiscoveryMetadata{}
-	}
-	next = cloneDiscoveryMetadata(next)
 	if next.SerialNumber != "" {
 		merged.SerialNumber = next.SerialNumber
 	}
@@ -789,13 +740,11 @@ func mergeDiscoveryMetadata(
 		merged.FirmwareVersion = next.FirmwareVersion
 	}
 	merged.WiFiSSID = next.WiFiSSID
-	merged.WiFiSignalLevel = next.WiFiSignalLevel
 	merged.Capabilities = next.Capabilities
-	return merged
+	return &merged
 }
 
 func (manager *Manager) run(ctx context.Context, session *cameraSession, done chan struct{}) {
-	var err error
 	subDone := make(chan struct{})
 	go func() {
 		defer close(subDone)
@@ -817,12 +766,8 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 			}
 		}
 	}()
-	if manager.runObserved != nil {
-		err = manager.runObserved(ctx, manager.source, session.Host, session.RTSPURL, session.Quality, session.talkback,
-			func(event netvue.SessionEvent) { manager.observeSession(session, done, event) })
-	} else {
-		err = manager.runSession(ctx, manager.source, session.Host, session.RTSPURL)
-	}
+	err := manager.runSession(ctx, manager.source, session.Host, session.RTSPURL, session.Quality, session.talkback,
+		func(event netvue.SessionEvent) { manager.observeSession(session, done, event) })
 	canceled := ctx.Err() != nil
 	session.cancel()
 	<-subDone
@@ -842,14 +787,13 @@ func (manager *Manager) run(ctx context.Context, session *cameraSession, done ch
 			session.State = stateFailed
 			session.Error = diagnostic
 			time.AfterFunc(failedRetryDelay, func() { manager.retryFailed(session, done) })
-			if session.health != nil {
-				session.health.state = "unavailable"
-				session.health.lastError = diagnostic
-				if session.health.downSince.IsZero() {
-					session.health.downSince = time.Now()
-					if !session.health.lastFrame.IsZero() {
-						session.health.downSince = session.health.lastFrame
-					}
+			health := session.health
+			health.state = "unavailable"
+			health.lastError = diagnostic
+			if health.downSince.IsZero() {
+				health.downSince = time.Now()
+				if !health.lastFrame.IsZero() {
+					health.downSince = health.lastFrame
 				}
 			}
 		default:

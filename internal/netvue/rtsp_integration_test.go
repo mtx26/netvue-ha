@@ -50,7 +50,7 @@ func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
 	if err := publisher.PushAudio(audioFrame{timestamp: 1000, payload: multi}, parameters); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push(testIDR, 1000); err != nil {
+	if _, err := publisher.Push(testIDR, 1000); err != nil {
 		t.Fatal(err)
 	}
 	packets := readTestRTSPPackets(t, address+"/test")
@@ -60,10 +60,10 @@ func TestPublisherRTPPresentationTimestampsOverRTSP(t *testing.T) {
 	if err := publisher.PushAudio(audioFrame{timestamp: 1064, payload: single}, parameters); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push(testPFrame, 1010); err != nil {
+	if _, err := publisher.Push(testPFrame, 1010); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push(testPFrame, 1020); err != nil {
+	if _, err := publisher.Push(testPFrame, 1020); err != nil {
 		t.Fatal(err)
 	}
 
@@ -126,14 +126,14 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 		parameters := append([]byte{0, 0, 0, 1}, configuration.sps...)
 		parameters = append(parameters, 0, 0, 0, 1)
 		parameters = append(parameters, configuration.pps...)
-		if err := publisher.Push(parameters, uint32((index+1)*33)); err != nil {
+		if _, err := publisher.Push(parameters, uint32((index+1)*33)); err != nil {
 			t.Fatalf("publish changed SPS/PPS: %v", err)
 		}
 		if !publisher.started || !publisher.waitingIDR || publisher.Generation() != 1 {
 			t.Fatal("publisher did not keep its stream while waiting for IDR")
 		}
 		before := publisher.PublishedFrames()
-		if err := publisher.Push(testPFrame, uint32((index+2)*33)); err != nil {
+		if _, err := publisher.Push(testPFrame, uint32((index+2)*33)); err != nil {
 			t.Fatalf("non-IDR while waiting: %v", err)
 		}
 		if publisher.PublishedFrames() != before || !publisher.waitingIDR {
@@ -151,7 +151,7 @@ func TestPublisherWaitsForIDRAfterParameterChangesWithoutRestart(t *testing.T) {
 			t.Fatal("audio stopped while waiting for IDR")
 		}
 
-		if err := publisher.Push([]byte{0, 0, 0, 1, 0x65, 0x80}, uint32((index+3)*33)); err != nil {
+		if _, err := publisher.Push([]byte{0, 0, 0, 1, 0x65, 0x80}, uint32((index+3)*33)); err != nil {
 			t.Fatalf("publish IDR after parameter change: %v", err)
 		}
 		if publisher.waitingIDR || publisher.Generation() != 1 || publisher.PublishedFrames() != before+1 {
@@ -259,7 +259,7 @@ func TestPublicationDecodesWithFFmpeg(t *testing.T) {
 			time.Sleep(delay)
 		}
 		timestamp := uint32(relativePTS / 90)
-		if err := publisher.Push(data, timestamp); err != nil {
+		if _, err := publisher.Push(data, timestamp); err != nil {
 			return err
 		}
 		if publisher.PublishedFrames() > 0 && !probeStarted {
@@ -359,7 +359,7 @@ func TestAudioVideoPublicationDecodesWithFFmpeg(t *testing.T) {
 			time.Sleep(delay)
 		}
 		timestamp := uint32(relativePTS / 90)
-		if err := publisher.Push(data, timestamp); err != nil {
+		if _, err := publisher.Push(data, timestamp); err != nil {
 			return err
 		}
 		for audioIndex < len(audioFrames) &&

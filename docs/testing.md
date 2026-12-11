@@ -12,9 +12,15 @@ Go 1.26+ et, pour l'intégration HA, Python ≥ 3.14.2 (ou Docker). Depuis la
 racine :
 
 ```sh
+git config core.hooksPath .githooks   # une fois par clone
 go build ./cmd/netvue-bridge
 go test ./...
 ```
+
+Le hook `pre-commit` augmente de un la révision du pont (`revision` dans
+`internal/manager/http.go` et `BRIDGE_REVISION` dans l'intégration) au premier
+commit qui modifie son code depuis `origin/main` : une fois par version, sans
+autre action. Sans hook, la CI refuse le changement et dit quoi augmenter.
 
 Organisation du code : [Fonctionnement](./fonctionnement.md). Règles de
 contribution (ordre REUSE → REPLACE → SIMPLIFY → IMPLEMENT, tests,
@@ -57,6 +63,11 @@ go test ./internal/netvue -run='^$' -fuzz='^FuzzParseDatagram$' -fuzztime=30s
 python -m pip install -r tests/requirements-homeassistant.txt   # Python ≥ 3.14.2
 python -m pytest tests/ha tests/test_home_assistant_integration.py -q
 ```
+
+`requirements-homeassistant.txt` épingle la version minimale supportée
+(`hacs.json`), `requirements-homeassistant-2026.12.txt` la dernière version
+testée ; chaque fichier reprend les versions de dépendances de sa version de HA
+(`package_constraints.txt`).
 
 Sans environnement Python local, utiliser l'image HA de la CI (Home Assistant
 et ses dépendances déjà installés) :
@@ -159,8 +170,13 @@ stack sans déploiement est décrit dans
 
 ## Ce que vérifie la CI
 
-[ci.yml](../.github/workflows/ci.yml), jobs parallèles : `go` (test, race, vet,
-build, fuzz 10 000 exécutions par cible, actionlint), `ha` (ruff + pytest), `build` + `integration`
+[ci.yml](../.github/workflows/ci.yml), jobs parallèles : `bridge_revision`
+(code du pont modifié → `revision` augmentée, `BRIDGE_REVISION` de
+l'intégration égale ; [script](../scripts/ci/bridge_revision.sh), aussi lancé
+par `/verify` contre `origin/main` et, pour augmenter, par le hook
+`pre-commit`), `go` (test, race, vet,
+build, fuzz 10 000 exécutions par cible, actionlint, `govulncheck`), `ha`
+(ruff + pytest, sous HA 2026.11 et 2026.12), `build` + `integration`
 (binaires compilés une fois ; RTSP/FFmpeg, backchannel/audio, E2E ; aucun `SKIP`
 toléré), `docker` (image construite, démarrée, `/api/v1/status`, rendu de la
 stack Portainer sans déploiement). `publish` n'a lieu que sur `main` après
@@ -171,6 +187,15 @@ si tous les fichiers modifiés sont sous `docs/`, `findings/` ou `README.md`.
 Tout autre changement, ainsi que chaque push sur `main` et lancement manuel,
 conserve la validation complète avant publication. Les tests Go et HA rapides
 restent exécutés sur chaque PR.
+
+`govulncheck` échoue si du code appelé est touché par une vulnérabilité
+connue, y compris de la bibliothèque standard de la version de Go installée
+depuis `go.mod` : une nouvelle publication peut donc faire échouer la CI sans
+changement du dépôt. [Dependabot](../.github/dependabot.yml) propose chaque
+semaine une PR groupée par écosystème (actions, modules Go, images du
+`Dockerfile`, pytest) ; Home Assistant et ses dépendances épinglées, l'image
+Frigate et la version de Go de `go.mod` se mettent à jour à la main (pour
+l'image `golang`, Dependabot ne propose que les correctifs).
 
 ## Voir aussi
 

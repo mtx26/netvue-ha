@@ -150,6 +150,7 @@ func retryableSessionError(err error) bool {
 	}
 	if errors.Is(err, ErrDiscoveryTimeout) ||
 		errors.Is(err, ErrConnectionClosed) ||
+		errors.Is(err, ErrCameraError) ||
 		errors.Is(err, ErrStreamInterrupted) ||
 		errors.Is(err, ErrVideoNotReady) ||
 		errors.Is(err, ErrVideoStartup) ||

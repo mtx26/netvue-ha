@@ -11,7 +11,7 @@ from PIL import Image
 import probatio
 from homeassistant.components import camera, websocket_api
 from homeassistant.components.camera.webrtc import DATA_WEBRTC_PROVIDERS
-from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
@@ -19,8 +19,11 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
+from webrtc_models import RTCIceServer
 
+from custom_components.netvue_local.bridge_api import BRIDGE_REVISION
 from custom_components.netvue_local.const import DOMAIN
 from custom_components.netvue_local.diagnostics import async_get_config_entry_diagnostics
 from harness import HOST, STREAM_NAME, Camera, HassTestCase
@@ -47,6 +50,12 @@ def _fields(result) -> list[dict]:
     fields = probatio.to_field_list(result["data_schema"], custom_serializer=cv.custom_serializer)
     json.dumps(fields)  # the frontend receives them as JSON
     return fields
+
+
+async def _translated(hass, category: str, key: str) -> dict[str, str]:
+    """Text Home Assistant shows for a key of the integration, in each language."""
+    return {language: (await async_get_translations(hass, language, category, [DOMAIN]))
+            .get(f"component.{DOMAIN}.{category}.{key}") for language in ("en", "fr")}
 
 
 class BridgeFlowTests(HassTestCase):
@@ -117,6 +126,8 @@ class BridgeFlowTests(HassTestCase):
 
         result = await reconfigure(turn_key_id="second-key")
         self.assertEqual(result["reason"], "reconfigure_successful")
+        self.assertTrue(all((await _translated(
+            self.hass, "config", "abort.reconfigure_successful")).values()))
         self.assertEqual(entry.data["turn_api_token"], "synthetic-secret")
         self.assertEqual(self.bridge.webrtc_config["key_id"], "second-key")
         self.bridge.status_override = 503
@@ -156,11 +167,24 @@ class CameraFlowTests(HassTestCase):
         result = await self.hass.config_entries.subentries.async_configure(
             result["flow_id"], {"name": "Cuisine", "host": OTHER_HOST})
         self.assertEqual(result["type"], "create_entry")
-        self.assertEqual((result["title"], result["data"]),
-                         ("Cuisine", {"host": OTHER_HOST, "quality": "hd"}))
+        self.assertEqual((result["title"], result["data"]), ("Cuisine", {
+            "host": OTHER_HOST, "stream_name": "netvue_192_168_10_3", "quality": "hd"}))
         await self.hass.async_block_till_done()
         self.assertEqual(list(self.bridge.cameras), [OTHER_HOST])
         self.assertEqual(self.bridge.cameras[OTHER_HOST]["stream_name"], "netvue_192_168_10_3")
+
+    async def test_a_discovered_camera_is_named_after_its_serial_number(self):
+        await self.setup_bridge()
+        self.bridge.discovered = [{"host": OTHER_HOST, "metadata": {"serial_number": "AB12CD34"}}]
+        result = await self.camera_flow({"name": "Cuisine", "host": OTHER_HOST})
+        self.assertEqual(result["data"], {"host": OTHER_HOST, "stream_name": "netvue_ab12cd34",
+                                          "quality": "hd", "serial_number": "AB12CD34"})
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.bridge.cameras[OTHER_HOST]["stream_name"], "netvue_ab12cd34")
+        # The same camera, typed at another address, is already configured.
+        self.bridge.discovered = [{"host": HOST, "metadata": {"serial_number": "AB12CD34"}}]
+        result = await self.camera_flow({"name": "Encore", "host": HOST})
+        self.assertEqual(result["errors"], {"base": "already_configured"})
 
     async def test_typed_address_is_validated_and_duplicates_refused(self):
         cam = await self.create_entry()
@@ -195,7 +219,7 @@ class CameraFlowTests(HassTestCase):
         await self.hass.async_block_till_done()
         self.assertIn(HOST, self.bridge.cameras)
 
-    async def test_reconfigure_moves_the_session_and_keeps_the_entities(self):
+    async def test_reconfigure_moves_the_session_and_keeps_the_entities_and_stream(self):
         cam = await self.create_entry(name="Salon")
         await self.create_entry(host="192.168.10.4", name="Other")
         before = self.entity_id(cam, "camera")
@@ -209,15 +233,21 @@ class CameraFlowTests(HassTestCase):
         result = await manager.async_configure(
             result["flow_id"], {"name": "Séjour", "host": OTHER_HOST})
         self.assertEqual(result["reason"], "reconfigure_successful")
+        self.assertTrue(all((await _translated(
+            self.hass, "config_subentries", "camera.abort.reconfigure_successful")).values()))
         await self.hass.async_block_till_done()
         self.assertEqual(cam.entry.state, ConfigEntryState.LOADED)
         self.assertEqual(sorted(self.bridge.cameras), [OTHER_HOST, "192.168.10.4"])
+        # Frigate keeps reading the camera's stream.
+        self.assertEqual(self.bridge.cameras[OTHER_HOST]["stream_name"], STREAM_NAME)
         self.assertEqual(self.entity_id(cam, "camera"), before)
         device = dr.async_get(self.hass).async_get_device_by_identifier((DOMAIN, cam.id), cam.entry.entry_id)
         self.assertEqual(device.name, "Séjour")
         entity = camera.get_camera_from_entity_id(self.hass, before)
-        self.assertEqual(await entity.stream_source(),
-                         "rtsp://127.0.0.1:8554/netvue_192_168_10_3")
+        self.assertEqual(await entity.stream_source(), f"rtsp://127.0.0.1:8554/{STREAM_NAME}")
+        # A new camera at the address left gets a stream of its own.
+        await self.create_entry(name="Nouvelle")
+        self.assertEqual(self.bridge.cameras[HOST]["stream_name"], f"{STREAM_NAME}_2")
 
     async def test_quality_change_restarts_the_session_in_that_quality(self):
         cam = await self.create_entry(name="Entrée")
@@ -262,13 +292,16 @@ class EntityTests(HassTestCase):
     async def test_entities_device_and_initial_states(self):
         cam = await self.create_entry(name="Salon")
         entities = er.async_entries_for_config_entry(er.async_get(self.hass), cam.entry.entry_id)
-        self.assertEqual(sorted((e.domain, e.unique_id.removeprefix(cam.id)) for e in entities),
-                         ENTITY_SUFFIXES)
-        self.assertEqual({e.config_subentry_id for e in entities}, {cam.id})
-        devices = dr.async_entries_for_config_entry(dr.async_get(self.hass), cam.entry.entry_id)
-        self.assertEqual([(d.name, d.manufacturer) for d in devices], [("Salon", "Netvue")])
-        self.assertEqual((devices[0].config_entry_id, devices[0].config_subentry_id),
-                         (cam.entry.entry_id, cam.id))
+        self.assertEqual(sorted((e.domain, e.unique_id.removeprefix(cam.id)) for e in entities
+                                if e.config_subentry_id == cam.id), ENTITY_SUFFIXES)
+        # The other one is the bridge's.
+        self.assertEqual([e.config_subentry_id for e in entities if e.config_subentry_id != cam.id],
+                         [None])
+        devices = {d.config_subentry_id: d for d in dr.async_entries_for_config_entry(
+            dr.async_get(self.hass), cam.entry.entry_id)}
+        self.assertEqual(devices.keys(), {cam.id, None})
+        self.assertEqual((devices[cam.id].name, devices[cam.id].manufacturer), ("Salon", "Netvue"))
+        self.assertEqual(devices[cam.id].via_device_id, devices[None].id)
         self.assertEqual(self.state(cam, "binary_sensor", "unavailable").state, "off")
         self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "healthy")
@@ -280,6 +313,38 @@ class EntityTests(HassTestCase):
         entity = camera.get_camera_from_entity_id(self.hass, self.entity_id(cam, "camera"))
         self.assertEqual(await entity.stream_source(), f"rtsp://127.0.0.1:8554/{STREAM_NAME}")
         self.assertEqual(entity.stream_options["rtsp_transport"], "tcp")
+
+    async def test_bridge_device_version_and_connectivity(self):
+        cam = await self.create_entry()
+        entry_id = cam.entry.entry_id
+        devices = dr.async_get(self.hass)
+        bridge = devices.async_get_device_by_identifier((DOMAIN, f"{entry_id}_bridge"), entry_id)
+        self.assertEqual((bridge.name, bridge.sw_version, bridge.config_subentry_id),
+                         ("Netvue Bridge", "dev", None))
+        self.assertEqual(self.device_of(cam).via_device_id, bridge.id)
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{entry_id}_bridge_connectivity")
+        entity = er.async_get(self.hass).async_get(entity_id)
+        self.assertEqual((entity.device_id, entity.entity_category, entity.original_device_class),
+                         (bridge.id, "diagnostic", "connectivity"))
+        state = self.hass.states.get(entity_id)
+        self.assertEqual((state.state, state.name), ("on", "Netvue Bridge Connectivity"))
+
+        self.bridge.version = {"version": "0123abc", "revision": BRIDGE_REVISION}
+        await self.refresh()
+        self.assertEqual(devices.async_get(bridge.id).sw_version, "0123abc")
+        await self.bridge.stop()
+        await self.refresh()
+        self.assertEqual(self.hass.states.get(entity_id).state, "off")
+        # The last version known is kept.
+        self.assertEqual(devices.async_get(bridge.id).sw_version, "0123abc")
+        await self.bridge.start()
+        await self.refresh()
+        self.assertEqual(self.hass.states.get(entity_id).state, "on")
+
+    def device_of(self, cam: Camera):
+        return dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, cam.id), cam.entry.entry_id)
 
     async def test_the_diagnosis_is_written_only_when_it_changes(self):
         cam = await self.create_entry()
@@ -322,6 +387,42 @@ class EntityTests(HassTestCase):
         with Image.open(BytesIO(badge.content)) as image:
             self.assertEqual(image.size, (80, 80))
         self.assertEqual(get_image.await_count, 2)
+
+    async def test_thumbnails_come_from_the_sub_stream(self):
+        cam = await self.create_entry()
+        self.bridge.cameras[HOST]["sub_stream"] = {"state": "connected"}
+        await self.refresh()
+        entity_id = self.entity_id(cam, "camera")
+        with (
+            # Home Assistant's FFmpeg, as set up for the integration.
+            patch("homeassistant.components.ffmpeg.ImageFrame.get_image",
+                  new=AsyncMock(return_value=_jpeg((640, 360)))) as sub_stream,
+            patch("custom_components.netvue_local.camera.async_get_stream_image",
+                  new=AsyncMock(return_value=_jpeg((1920, 1080)))) as main_stream,
+        ):
+            await camera.async_get_image(self.hass, entity_id, width=320, height=180)
+            await camera.async_get_image(self.hass, entity_id)
+        sub_stream.assert_awaited_once_with(
+            f"-rtsp_transport tcp -i rtsp://127.0.0.1:8554/{STREAM_NAME}_sd",
+            output_format="mjpeg", extra_cmd=None)
+        main_stream.assert_awaited_once()
+
+    async def test_a_thumbnail_falls_back_to_the_main_stream(self):
+        cam = await self.create_entry()
+        self.bridge.cameras[HOST]["sub_stream"] = {"state": "connected"}
+        await self.refresh()
+        entity_id = self.entity_id(cam, "camera")
+        with (
+            # The sub-stream dropped since the last poll: FFmpeg gives no image.
+            patch("homeassistant.components.ffmpeg.ImageFrame.get_image",
+                  new=AsyncMock(return_value=b"")),
+            patch("custom_components.netvue_local.camera.async_get_stream_image",
+                  new=AsyncMock(return_value=_jpeg((1920, 1080)))) as main_stream,
+        ):
+            badge = await camera.async_get_image(self.hass, entity_id, width=80, height=80)
+        main_stream.assert_awaited_once()
+        with Image.open(BytesIO(badge.content)) as image:
+            self.assertEqual(image.size, (80, 80))
 
     async def test_camera_image_unavailable_raises_instead_of_fake_image(self):
         cam = await self.create_entry()
@@ -451,6 +552,7 @@ class EntityTests(HassTestCase):
                        "temporary-password"):
             self.assertNotIn(secret, text)
         self.assertEqual(diagnostics["turn"], {"configured": True, "servers_offered": 1})
+        self.assertEqual(diagnostics["bridge_version"], "dev")
         self.assertEqual(diagnostics["cameras"][cam.id]["title"], "Salon")
         self.assertEqual(diagnostics["cameras"][cam.id]["session"]["state"], "supervising")
 
@@ -484,8 +586,9 @@ class LifecycleTests(HassTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(cam.entry.state, ConfigEntryState.LOADED)
         self.assertEqual(self.entity_id(cam, "camera"), before)
+        # The camera's and the bridge connectivity.
         self.assertEqual(len(er.async_entries_for_config_entry(
-            er.async_get(self.hass), cam.entry.entry_id)), 9)
+            er.async_get(self.hass), cam.entry.entry_id)), 10)
         self.assertFalse([r for r in self.bridge.requests if "/cameras" in r[1]])
         self.assertTrue(await self.hass.config_entries.async_unload(cam.entry.entry_id))
         self.assertEqual(list(self.bridge.cameras), [HOST])
@@ -501,21 +604,97 @@ class LifecycleTests(HassTestCase):
         self.assertEqual(dr.async_entries_for_config_entry(dr.async_get(self.hass), entry_id), [])
         self.assertEqual(self.hass.states.async_entity_ids("camera"), [])
 
-    async def test_bridge_restart_readds_cameras_and_restores_turn(self):
+    async def test_bridge_restart_gets_turn_back(self):
         self.bridge.turn_response = {"ice_servers": [SERVER], "expires_in": 1800}
         await self.setup_bridge("synthetic-key", "synthetic-secret")
         await self.create_entry()
         await self.create_entry(host=OTHER_HOST)
+        coordinator = self.bridge_entry.runtime_data
+        # The bridge restarts its cameras, from its cameras file, but not TURN; without
+        # the file (NETVUE_CAMERAS_FILE unset), Home Assistant adds them again.
+        for cameras_file in (True, False):
+            with self.subTest(cameras_file=cameras_file):
+                self.bridge.restart()
+                if not cameras_file:
+                    self.bridge.cameras.clear()
+                self.bridge.requests.clear()
+                with self.assertNoLogs("custom_components.netvue_local", "WARNING"):
+                    await self.refresh()
+                self.assertEqual(sorted(self.bridge.cameras), [HOST, OTHER_HOST])
+                self.assertEqual(self.bridge.webrtc_config, TURN)
+                self.assertEqual(coordinator.turn.usable(), (RTCIceServer.from_dict(SERVER),))
+                # TURN on the bridge: nothing is sent again.
+                await self.refresh()
+                self.assertEqual(
+                    self.bridge.requests.count(("PUT", "/api/v1/webrtc/config")), 1)
+
+    async def test_turn_refused_by_a_restarted_bridge_is_sent_once(self):
+        self.bridge.turn_response = {"ice_servers": [SERVER], "expires_in": 1800}
+        await self.setup_bridge("synthetic-key", "synthetic-secret")
+        cam = await self.create_entry()
         self.bridge.restart()
+        self.bridge.turn_refused = True
         self.bridge.requests.clear()
-        with self.assertNoLogs("custom_components.netvue_local", "WARNING"):
+        with self.assertLogs("custom_components.netvue_local", "WARNING"):
             await self.refresh()
-        self.assertEqual(sorted(self.bridge.cameras), [HOST, OTHER_HOST])
-        self.assertEqual(self.bridge.webrtc_config, TURN)
-        self.assertEqual(self.bridge.requests.count(("PUT", "/api/v1/webrtc/config")), 1)
-        # Cameras still on the bridge: nothing is sent again.
+        await self.refresh()
         await self.refresh()
         self.assertEqual(self.bridge.requests.count(("PUT", "/api/v1/webrtc/config")), 1)
+        self.assertEqual(self.state(cam, "sensor", "session").state, "supervising")
+
+    async def test_turn_failing_once_on_a_restarted_bridge_is_sent_again(self):
+        self.bridge.turn_response = {"ice_servers": [SERVER], "expires_in": 1800}
+        await self.setup_bridge("synthetic-key", "synthetic-secret")
+        await self.create_entry()
+        coordinator = self.bridge_entry.runtime_data
+        self.bridge.restart()
+        self.bridge.turn_errors = 1
+        self.bridge.requests.clear()
+        with self.assertLogs("custom_components.netvue_local", "WARNING"):
+            await self.refresh()
+        self.assertEqual(self.bridge.webrtc_config["enabled"], False)
+        await self.refresh()
+        self.assertEqual(self.bridge.requests.count(("PUT", "/api/v1/webrtc/config")), 2)
+        self.assertEqual(coordinator.turn.usable(), (RTCIceServer.from_dict(SERVER),))
+
+    async def test_a_poll_between_a_camera_removal_and_the_reload(self):
+        await self.create_entry()
+        other = await self.create_entry(host=OTHER_HOST, name="Other")
+        coordinator = self.bridge_entry.runtime_data
+        # The reload the removal schedules has not run yet.
+        with patch.object(self.hass.config_entries, "async_schedule_reload") as reload:
+            self.hass.config_entries.async_remove_subentry(other.entry, other.id)
+        reload.assert_called_once_with(other.entry.entry_id)
+        await coordinator.async_refresh()
+        self.assertTrue(coordinator.last_update_success)
+        await self.hass.config_entries.async_reload(other.entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(list(self.bridge.cameras), [HOST])
+
+    async def test_an_outdated_bridge_raises_a_repair_until_it_is_updated(self):
+        cam = await self.create_entry()
+        issues = ir.async_get(self.hass)
+        self.assertIsNone(issues.async_get_issue(DOMAIN, "bridge_outdated"))
+        for version in ({}, {"version": "0.17.0", "revision": BRIDGE_REVISION - 1}):
+            with self.subTest(version=version):
+                self.bridge.version = version
+                await self.refresh()
+                issue = issues.async_get_issue(DOMAIN, "bridge_outdated")
+                self.assertEqual((issue.translation_key, issue.config_entry_id, issue.severity),
+                                 ("bridge_outdated", cam.entry.entry_id, ir.IssueSeverity.WARNING))
+                self.assertTrue(all((await _translated(
+                    self.hass, "issues", "bridge_outdated.description")).values()))
+        diagnostics = await async_get_config_entry_diagnostics(self.hass, cam.entry)
+        self.assertEqual(diagnostics["bridge_version"], "0.17.0")
+        # Unreachable: the bridge's version is unknown, the repair stays.
+        await self.bridge.stop()
+        await self.refresh()
+        self.assertIsNotNone(issues.async_get_issue(DOMAIN, "bridge_outdated"))
+        await self.bridge.start()
+        # A newer bridge suits too.
+        self.bridge.version = {"version": "0.18.0", "revision": BRIDGE_REVISION + 1}
+        await self.refresh()
+        self.assertIsNone(issues.async_get_issue(DOMAIN, "bridge_outdated"))
 
     async def test_unconfigured_bridge_session_is_stopped(self):
         await self.create_entry()
@@ -525,13 +704,153 @@ class LifecycleTests(HassTestCase):
         await self.refresh()
         self.assertEqual(list(self.bridge.cameras), [HOST])
 
+    async def test_bridge_session_under_another_stream_is_restarted_under_the_camera_one(self):
+        cam = await self.create_entry()
+        self.bridge.cameras[HOST].update(stream_name="other_name",
+                                         rtsp_url="rtsp://127.0.0.1:8554/other_name")
+        await self.refresh()
+        self.assertEqual(self.bridge.cameras[HOST]["stream_name"], STREAM_NAME)
+        self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "healthy")
+
     async def test_bridge_answer_inconsistent_with_the_camera_is_reported(self):
         cam = await self.create_entry()
-        self.bridge.cameras[HOST]["stream_name"] = "other_name"
+        self.bridge.cameras[HOST]["rtsp_url"] = "rtsp://127.0.0.1:8554/other_name"
         await self.refresh()
         self.assertEqual(self.state(cam, "sensor", "diagnostic").state, "bridge_unavailable")
         self.assertIn("inconsistent", self.state(cam, "sensor", "diagnostic")
                       .attributes["details"])
+
+
+class AddressChangeTests(HassTestCase):
+    """A camera is known by its serial number, and followed when its address changes."""
+
+    NEW_HOST = "192.168.10.9"
+    UNREACHABLE = {"state": "unavailable", "reconnection_count": 3, "downtime_seconds": 40}
+
+    def seen(self, host: str, serial: str) -> None:
+        self.bridge.cameras[host]["metadata"] = {"serial_number": serial}
+
+    def searches(self) -> int:
+        return self.bridge.requests.count(("POST", "/api/v1/discovery"))
+
+    async def test_a_serial_number_learnt_later_does_not_rename_the_stream(self):
+        cam = await self.create_entry(name="Garage")
+        self.seen(HOST, "SN-GARAGE")
+        await self.refresh()
+        data = cam.entry.subentries[cam.id].data
+        self.assertEqual((data["serial_number"], data["stream_name"]), ("SN-GARAGE", STREAM_NAME))
+        self.assertEqual(self.bridge.cameras[HOST]["stream_name"], STREAM_NAME)
+
+    async def test_a_camera_that_got_a_new_address_is_followed_there(self):
+        cam = await self.create_entry(name="Garage")
+        self.seen(HOST, "SN-GARAGE")
+        await self.refresh()
+        self.assertEqual(cam.entry.subentries[cam.id].data["serial_number"], "SN-GARAGE")
+        entity_id = self.entity_id(cam, "camera")
+        # Its old address no longer answers; the LAN search finds it at another one.
+        self.bridge.cameras[HOST]["health"] = self.UNREACHABLE
+        self.bridge.discovered = [
+            {"host": OTHER_HOST, "metadata": {"serial_number": "SN-OTHER"}},
+            {"host": self.NEW_HOST, "metadata": {"serial_number": "SN-GARAGE"}},
+        ]
+        await self.refresh()
+        subentry = cam.entry.subentries[cam.id]
+        self.assertEqual((subentry.data["host"], subentry.unique_id),
+                         (self.NEW_HOST, self.NEW_HOST))
+        # Same stream (Frigate keeps reading it) and same entities.
+        self.assertEqual(list(self.bridge.cameras), [self.NEW_HOST])
+        self.assertEqual(self.bridge.cameras[self.NEW_HOST]["stream_name"], STREAM_NAME)
+        self.assertEqual(subentry.data["stream_name"], STREAM_NAME)
+        self.assertEqual(self.entity_id(cam, "camera"), entity_id)
+
+    async def test_a_camera_not_found_is_searched_for_again_later(self):
+        cam = await self.create_entry(name="Garage")
+        self.seen(HOST, "SN-GARAGE")
+        await self.refresh()
+        self.bridge.requests.clear()
+        self.bridge.cameras[HOST]["health"] = self.UNREACHABLE
+        await self.refresh()
+        await self.refresh()
+        self.assertEqual(self.searches(), 1)
+        self.assertEqual(cam.entry.subentries[cam.id].data["host"], HOST)
+        # Found later at the address of a camera that stays: not taken.
+        with patch("custom_components.netvue_local.coordinator.SEARCH_INTERVAL", 0):
+            other = await self.create_entry(host=OTHER_HOST, name="Jardin")
+            self.seen(OTHER_HOST, "SN-JARDIN")
+            await self.refresh()
+            self.bridge.requests.clear()
+            self.bridge.discovered = [
+                {"host": OTHER_HOST, "metadata": {"serial_number": "SN-GARAGE"}}]
+            await self.refresh()
+        self.assertEqual(self.searches(), 1)
+        self.assertEqual(cam.entry.subentries[cam.id].data["host"], HOST)
+        self.assertEqual(other.entry.subentries[other.id].data["host"], OTHER_HOST)
+
+    async def test_reconfigure_learns_the_serial_number_again(self):
+        cam = await self.create_entry(name="Garage")
+        self.seen(HOST, "SN-OLD")
+        await self.refresh()
+        # Pointed at another camera, while the first one stays on the LAN.
+        flow = await self.hass.config_entries.subentries.async_init(
+            (cam.entry.entry_id, "camera"),
+            context={"source": "reconfigure", "subentry_id": cam.id})
+        await self.hass.config_entries.subentries.async_configure(
+            flow["flow_id"], {"name": "Garage", "host": self.NEW_HOST, "quality": "hd"})
+        await self.hass.async_block_till_done()
+        self.seen(self.NEW_HOST, "SN-NEW")
+        self.bridge.discovered = [{"host": HOST, "metadata": {"serial_number": "SN-OLD"}}]
+        await self.refresh()
+        await self.refresh()
+        subentry = cam.entry.subentries[cam.id]
+        self.assertEqual((subentry.data["host"], subentry.data["serial_number"]),
+                         (self.NEW_HOST, "SN-NEW"))
+
+    async def test_a_stopped_session_is_not_searched_for(self):
+        await self.create_entry(name="Garage")
+        self.bridge.requests.clear()
+        self.seen(HOST, "SN-GARAGE")
+        await self.refresh()
+        self.bridge.cameras[HOST].update(state="stopped", health=self.UNREACHABLE)
+        await self.refresh()
+        self.assertEqual(self.searches(), 0)
+
+    async def test_a_known_camera_at_a_new_address_is_not_offered_again(self):
+        await self.create_entry(name="Garage")
+        self.seen(HOST, "SN-GARAGE")
+        await self.refresh()
+        self.bridge.discovered = [
+            {"host": self.NEW_HOST, "metadata": {"serial_number": "SN-GARAGE"}},
+            {"host": OTHER_HOST, "metadata": {"serial_number": "SN-JARDIN"}},
+        ]
+        result = await self.camera_flow()
+        host = next(field for field in _fields(result) if field["name"] == "host")
+        self.assertEqual(host["selector"]["select"]["options"], [OTHER_HOST])
+
+    async def test_cameras_that_swapped_addresses_are_followed(self):
+        garage = await self.create_entry(name="Garage")
+        jardin = await self.create_entry(host=OTHER_HOST, name="Jardin")
+        self.bridge.requests.clear()
+        self.seen(HOST, "SN-GARAGE")
+        self.seen(OTHER_HOST, "SN-JARDIN")
+        await self.refresh()
+        self.assertEqual(self.searches(), 0)
+        # After a router restart each answers at the other's address.
+        self.seen(HOST, "SN-JARDIN")
+        self.seen(OTHER_HOST, "SN-GARAGE")
+        self.bridge.discovered = [
+            {"host": HOST, "metadata": {"serial_number": "SN-JARDIN"}},
+            {"host": OTHER_HOST, "metadata": {"serial_number": "SN-GARAGE"}},
+        ]
+        await self.refresh()
+        self.assertEqual(garage.entry.subentries[garage.id].data["host"], OTHER_HOST)
+        self.assertEqual(jardin.entry.subentries[jardin.id].data["host"], HOST)
+        # The device keeps the serial number of its own camera.
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, garage.id), garage.entry.entry_id)
+        self.assertEqual(device.serial_number, "SN-GARAGE")
+        # Each stream is freed before the other address takes it.
+        self.assertEqual({host: camera["stream_name"] for host, camera in self.bridge.cameras.items()},
+                         {OTHER_HOST: STREAM_NAME, HOST: "netvue_192_168_10_3"})
 
 
 class MigrationTests(HassTestCase):
@@ -564,13 +883,15 @@ class MigrationTests(HassTestCase):
         await self.hass.async_block_till_done()
 
         self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [first])
-        self.assertEqual((first.version, first.title, first.state),
-                         (2, "Netvue Bridge", ConfigEntryState.LOADED))
+        self.assertEqual((first.version, first.minor_version, first.title, first.state),
+                         (2, 2, "Netvue Bridge", ConfigEntryState.LOADED))
         self.assertEqual(dict(first.data), {"turn_key_id": "stored-key",
                                             "turn_api_token": "stored-token"})
         self.assertEqual({sid: (s.title, dict(s.data)) for sid, s in first.subentries.items()}, {
-            first.entry_id: ("Garage", {"host": HOST, "frigate_offered": False}),
-            second.entry_id: ("Jardin", {"host": OTHER_HOST, "frigate_offered": True}),
+            first.entry_id: ("Garage", {"host": HOST, "stream_name": STREAM_NAME,
+                                        "frigate_offered": False}),
+            second.entry_id: ("Jardin", {"host": OTHER_HOST, "stream_name": "netvue_192_168_10_3",
+                                         "frigate_offered": True}),
         })
         for entity_id, (entry, suffix) in expected.items():
             with self.subTest(entity_id):
@@ -593,6 +914,60 @@ class MigrationTests(HassTestCase):
         self.assertEqual(self.state(Camera(first, second.entry_id), "sensor", "session").state,
                          "supervising")
 
+
+    async def _set_up_entry_before_0_18(self, *cameras: dict) -> ConfigEntry:
+        """A bridge entry before 0.18: the bridge streams were named after the
+        addresses, and Frigate followed an address change ("frigate_host": the
+        address it read)."""
+        entry = ConfigEntry(
+            data={"turn_key_id": "", "turn_api_token": ""}, domain=DOMAIN,
+            title="Netvue Bridge", version=2, minor_version=1, source="user", options={},
+            unique_id=None, discovery_keys={}, subentries_data=[{
+                "data": {"quality": "hd", "frigate_offered": True, **data},
+                "subentry_type": "camera", "title": data["host"], "unique_id": data["host"]}
+                for data in cameras])
+        self.hass.config_entries._entries[entry.entry_id] = entry
+        for data in cameras:
+            name = "netvue_" + data["host"].replace(".", "_")
+            self.bridge.cameras[data["host"]] = {
+                "host": data["host"], "stream_name": name, "quality": "hd",
+                "rtsp_url": f"rtsp://127.0.0.1:8554/{name}", "state": "supervising"}
+        self.assertTrue(await async_setup_component(self.hass, DOMAIN, {}))
+        await self.hass.async_block_till_done()
+        self.assertEqual((entry.minor_version, entry.state), (2, ConfigEntryState.LOADED))
+        return entry
+
+    def _stream_names(self, entry: ConfigEntry) -> dict[str, str]:
+        return {camera.data["host"]: camera.data["stream_name"]
+                for camera in entry.subentries.values()}
+
+    async def test_cameras_keep_the_stream_their_address_named(self):
+        entry = await self._set_up_entry_before_0_18(
+            {"host": HOST, "frigate_camera": "garage", "frigate_host": HOST})
+        (camera,) = entry.subentries.values()
+        self.assertEqual(dict(camera.data), {
+            "host": HOST, "quality": "hd", "stream_name": STREAM_NAME,
+            "frigate_offered": True, "frigate_camera": "garage"})
+        # The running session, which Frigate reads, is left as it is.
+        self.assertEqual(self.bridge.added, [])
+
+    async def test_a_move_frigate_has_not_followed_keeps_the_stream_frigate_reads(self):
+        # The camera moved from OTHER_HOST; Frigate still reads the stream named
+        # after it, which the bridge now serves for the camera.
+        entry = await self._set_up_entry_before_0_18({"host": HOST, "frigate_host": OTHER_HOST})
+        self.assertEqual(self._stream_names(entry), {HOST: "netvue_192_168_10_3"})
+        self.assertNotIn("frigate_host", next(iter(entry.subentries.values())).data)
+        self.assertEqual(self.bridge.cameras[HOST]["stream_name"], "netvue_192_168_10_3")
+        self.assertEqual(self.bridge.added, [{"host": HOST, "stream_name": "netvue_192_168_10_3"}])
+
+    async def test_a_stream_frigate_reads_named_after_another_camera_stays_that_camera_s(self):
+        # Another camera took the old address: its stream keeps its name.
+        entry = await self._set_up_entry_before_0_18(
+            {"host": HOST, "frigate_host": OTHER_HOST},
+            {"host": OTHER_HOST, "frigate_host": OTHER_HOST})
+        self.assertEqual(self._stream_names(entry),
+                         {HOST: STREAM_NAME, OTHER_HOST: "netvue_192_168_10_3"})
+        self.assertEqual(self.bridge.added, [])
 
     async def test_disabled_entries_and_a_turn_key_from_the_environment(self):
         disabled = self.add_v1_entry({"host": HOST}, title="Garage",
@@ -622,7 +997,9 @@ class MigrationTests(HassTestCase):
         self.assertIsNone(devices.async_get(device.id).disabled_by)
         self.assertIsNone(entities.async_get(item.entity_id).disabled_by)
         self.assertEqual(sorted(self.bridge.cameras), [HOST, OTHER_HOST])
-        self.assertIsNotNone(issues.async_get_issue(DOMAIN, "turn_not_migrated"))
+        issue = issues.async_get_issue(DOMAIN, "turn_not_migrated")
+        # Created once, by the merge: it must outlive a Home Assistant restart.
+        self.assertEqual((issue.is_persistent, issue.config_entry_id), (True, enabled.entry_id))
 
         # Entering the key in the bridge entry clears the issue.
         self.bridge.turn_response = {"ice_servers": [SERVER], "expires_in": 1800}

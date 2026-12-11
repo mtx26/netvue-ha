@@ -3,6 +3,7 @@ package netvue
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -19,17 +20,18 @@ type deltaCountingPublisher struct {
 	bytes  atomic.Uint64
 }
 
-func (p *deltaCountingPublisher) Push(accessUnit []byte, _ uint32) error {
+func (p *deltaCountingPublisher) Push(accessUnit []byte, _ uint32) (h264AccessUnitInfo, error) {
 	var annexB h264.AnnexB
 	if err := annexB.Unmarshal(accessUnit); err != nil {
-		return err
+		return h264AccessUnitInfo{}, err
 	}
-	if info, err := inspectH264AccessUnit(annexB, nil, nil); err == nil && info.hasVCL && !info.hasIDR {
+	info, err := inspectH264AccessUnit(annexB, nil, nil)
+	if err == nil && info.hasVCL && !info.hasIDR {
 		p.deltas.Add(1)
 	}
 	p.frames.Add(1)
 	p.bytes.Add(uint64(len(accessUnit)))
-	return nil
+	return info, nil
 }
 func (p *deltaCountingPublisher) ExpectAudio()                                 {}
 func (p *deltaCountingPublisher) PushAudio(audioFrame, *audioParameters) error { return nil }
@@ -67,7 +69,7 @@ func startCongestionCase(t *testing.T, audio bool, live *LiveTalkback, observe f
 	}
 	c := &congestionCase{camera: camera, publisher: &deltaCountingPublisher{}, done: make(chan struct{}), ctx: ctx}
 	go func() {
-		c.err = receiveLiveObserved(ctx, conn, c.publisher, 2*time.Second, 3*time.Second, device.audio, live, observe, QualityHD)
+		c.err = receiveLiveObserved(ctx, conn, c.publisher, slog.Default(), 2*time.Second, 3*time.Second, device.audio, live, observe, QualityHD)
 		close(c.done)
 	}()
 	t.Cleanup(func() {
@@ -206,14 +208,9 @@ func TestLiveReselectionKeepsActiveTalkback(t *testing.T) {
 	c.camera.Degrade("keyframes", false)
 	c.waitLiveRequests(t, 2)
 	c.waitDeltas(t, 20)
-	select {
-	case <-stream.Done():
-		t.Fatalf("re-selection ended the talkback: %v", stream.Err())
-	default:
-	}
 	before := c.camera.State().TalkFrames
 	if err := stream.WriteADTS(c.ctx, netvuetest.SilentADTS(8000, 1, 1)[0]); err != nil {
-		t.Fatal(err)
+		t.Fatalf("talkback after the re-selection: %v", err)
 	}
 	if err := c.camera.Wait(c.ctx, "talk frame", func(s netvuetest.Snapshot) bool { return s.TalkFrames > before }); err != nil {
 		t.Fatal(err)

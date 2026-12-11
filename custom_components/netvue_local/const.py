@@ -3,6 +3,12 @@ BRIDGE_TITLE = "Netvue Bridge"
 # Config subentry type of a camera, and its data.
 SUBENTRY_CAMERA = "camera"
 CONF_HOST = "host"
+# Bridge stream, named when the camera is added after its serial number (its
+# address if unknown), then kept whatever the address or name.
+CONF_STREAM_NAME = "stream_name"
+# Serial number the bridge reads from the camera: the camera's identity when its
+# address changes.
+CONF_SERIAL = "serial_number"
 # Video quality the bridge asks the camera for: HD, or SD alone for a weak
 # Wi-Fi link (one 360p session for every stream).
 CONF_QUALITY = "quality"

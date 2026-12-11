@@ -46,11 +46,17 @@ class FakeBridge:
 
     def __init__(self) -> None:
         self.cameras: dict[str, dict] = {}
+        # What the camera at an address advertises, read again by a new session.
+        self._advertised: dict[str, dict] = {}
         self.added: list[dict] = []  # bodies of the camera additions
         self.discovered: list[str | dict] = []
         self.requests: list[tuple[str, str]] = []
         self.status_override: int | None = None
         self.turn_response: dict | None = None
+        self.turn_refused = False  # TURN settings answered HTTP 400
+        self.turn_errors = 0  # next TURN settings answered HTTP 503
+        # Fields of GET /status naming the bridge; {} for a bridge older than them.
+        self.version = {"version": "dev", "revision": bridge_api.BRIDGE_REVISION}
         self.restart()
         self.port = _free_port()
         self._runner: web.AppRunner | None = None
@@ -76,8 +82,12 @@ class FakeBridge:
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
 
     def restart(self) -> None:
-        """Simulate a bridge restart: volatile registry and TURN settings are lost."""
-        self.cameras.clear()
+        """Simulate a bridge restart: it starts the cameras of its cameras file again
+        (address, stream name, quality), but loses TURN, kept in memory only."""
+        self.cameras = {
+            host: {key: camera[key] for key in ("host", "stream_name", "quality", "rtsp_url")}
+            | {"state": "supervising"}
+            for host, camera in self.cameras.items()}
         self.webrtc_config = {"enabled": False, "key_id": "", "token_configured": False}
 
     async def stop(self) -> None:
@@ -94,7 +104,7 @@ class FakeBridge:
 
     async def _status(self, request):
         return self._forced(request) or web.json_response(
-            {"cameras": [self.cameras[host] for host in sorted(self.cameras)]})
+            {"cameras": [self.cameras[host] for host in sorted(self.cameras)], **self.version})
 
     async def _discovery(self, request):
         return self._forced(request) or web.json_response(
@@ -116,6 +126,11 @@ class FakeBridge:
             })
         if (forced := self._forced(request)) is not None:
             return forced
+        if self.turn_errors:
+            self.turn_errors -= 1
+            return web.Response(status=503)
+        if self.turn_refused:
+            return web.json_response({"error": "invalid TURN settings"}, status=400)
         config = {**self.webrtc_config, **await request.json()}
         if "api_token" in config:
             config["token_configured"] = bool(config["api_token"])
@@ -135,14 +150,17 @@ class FakeBridge:
             return forced
         data = await request.json()
         self.added.append(dict(data))
-        # Like Manager.AddCamera: idempotent, 409 on another stream name or quality.
+        # Like Manager.AddCamera: idempotent, 409 on another stream name or quality,
+        # or on a stream name another address uses.
         data.setdefault("quality", "hd")
         if (existing := self.cameras.get(data["host"])) is not None:
             if (existing["stream_name"], existing["quality"]) != (data["stream_name"], data["quality"]):
                 return web.json_response({"error": "conflict"}, status=409)
             return web.json_response(existing)
+        if any(camera["stream_name"] == data["stream_name"] for camera in self.cameras.values()):
+            return web.json_response({"error": "conflict"}, status=409)
         camera = {**data, "rtsp_url": f"rtsp://127.0.0.1:8554/{data['stream_name']}",
-                  "state": "supervising"}
+                  "state": "supervising", **self._advertised.pop(data["host"], {})}
         self.cameras[data["host"]] = camera
         return web.json_response(camera, status=202)
 
@@ -174,7 +192,11 @@ class FakeBridge:
     async def _delete(self, request):
         if (forced := self._forced(request)) is not None:
             return forced
-        found = self.cameras.pop(request.match_info["host"], None)
+        host = request.match_info["host"]
+        found = self.cameras.pop(host, None)
+        if found:
+            self._advertised[host] = {key: found[key] for key in ("metadata", "connection_port")
+                                      if key in found}
         return web.Response(status=200 if found else 404)
 
 

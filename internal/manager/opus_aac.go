@@ -29,7 +29,7 @@ type rtpAudioReader interface {
 
 // transcodeOpusToAAC decodes Opus to PCM in-process and uses FFmpeg's native
 // AAC-LC encoder. The RTP reorder buffer is bounded to three packets.
-func transcodeOpusToAAC(ctx context.Context, ffmpeg string, source rtpAudioReader, sink talkSink) error {
+func transcodeOpusToAAC(ctx context.Context, ffmpeg string, source rtpAudioReader, sink talkSink, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rate, channels := sink.AudioFormat()
@@ -97,7 +97,7 @@ func transcodeOpusToAAC(ctx context.Context, ffmpeg string, source rtpAudioReade
 			}
 		}
 	}()
-	decodeErr := readOpusPCM(ctx, source, &decoder, stdin, rate, channels)
+	decodeErr := readOpusPCM(ctx, source, &decoder, stdin, rate, channels, log)
 	close(inputDone)
 	_ = stdin.Close()
 	if decodeErr != nil {
@@ -143,7 +143,9 @@ func (tail stderrTail) annotate(err error) error {
 	return err
 }
 
-func readOpusPCM(ctx context.Context, source rtpAudioReader, decoder *opus.Decoder, out io.Writer, rate, channels int) error {
+func readOpusPCM(
+	ctx context.Context, source rtpAudioReader, decoder *opus.Decoder, out io.Writer, rate, channels int, log *slog.Logger,
+) error {
 	samples := make([]int16, rate*120/1000*channels)
 	pcm := make([]byte, len(samples)*2)
 	var expectedSeq uint16
@@ -170,7 +172,7 @@ func readOpusPCM(ctx context.Context, source rtpAudioReader, decoder *opus.Decod
 				if gap > 2*48000 || int64(gap)*int64(rate)%48000 != 0 {
 					return errors.New("Opus RTP loss exceeds concealment limit")
 				}
-				slog.Warn("Microphone RTP packets lost", "count", lost)
+				log.Warn("Microphone RTP packets lost", "count", lost)
 				silence := make([]byte, int(int64(gap)*int64(rate)/48000)*channels*2)
 				if err := writePCM(out, silence); err != nil {
 					return err

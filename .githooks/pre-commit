@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Raises the bridge's revision once per version, when its code changed since
+# origin/main (scripts/ci/bridge_revision.sh). Enabled per clone with:
+#   git config core.hooksPath .githooks
+exec bash scripts/ci/bridge_revision.sh --fix "$(git merge-base origin/main HEAD 2>/dev/null)"

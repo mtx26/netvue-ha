@@ -23,7 +23,8 @@ logger:
 Le pont distingue dans ses erreurs protocole, trame média, traitement H.264,
 connexion et publication, avec une étape et une raison. Il ne journalise ni
 données brutes, ni clé caméra, ni jeton TURN ; l'adresse IPv4 des caméras y
-figure. Masquer adresses et identifiants avant de partager un journal, et
+figure, et leur numéro de série dans le nom des flux (`netvue_<numéro>`).
+Masquer adresses, noms de flux et identifiants avant de partager un journal, et
 préférer le fichier de diagnostics HA (secrets déjà masqués).
 
 ## Symptômes
@@ -70,9 +71,22 @@ Diagnostic : **Reconnexion en cours**, **Caméra indisponible, nouvelles
 tentatives en cours** ou **Connexion à la caméra impossible**.
 
 - Caméra éteinte, hors Wi-Fi ou changée d'adresse : vérifier qu'elle répond
-  sur le LAN ; si son IPv4 a changé, ⋮ de la caméra → **Reconfigurer**.
+  sur le LAN. Une caméra dont l'IPv4 a changé est retrouvée par son numéro de
+  série dans les 5 minutes (avertissement « found at a new address » dans le
+  journal de HA) ; sinon (recherche LAN filtrée, adresse encore configurée pour
+  une autre caméra, caméra jamais connectée depuis la 0.18), ⋮ de la caméra →
+  **Reconfigurer**, qui sert aussi pour une caméra remplacée par une autre à
+  la même adresse (numéro de série réappris).
 - Les erreurs passagères sont réessayées sans fin (2, 4, 8, 16 puis 30 s) ;
   la session reste `supervising`.
+
+### Direct refusé par la caméra
+
+La caméra répond à la demande de direct par une erreur (`A=11`) ; le code est
+dans l'attribut `last_error` (ou `details`) du **Diagnostic caméra**. Le plus
+souvent `camera session limit reached (SESSIONS_LIMIT_EXCESS)` : la caméra a
+trop de sessions (application Netvue ouverte, autre client local). Fermer
+l'autre client ; le pont réessaie seul.
 
 ### Image figée, saccadée ou très lente
 
@@ -133,13 +147,25 @@ sessions). Le pont réessaie toutes les minutes ; la cause est dans l'attribut
 ### Le micro ou la vidéo marche sur le LAN mais pas à distance
 
 Configurer ou vérifier TURN : voir [Accès distant](./acces-distant.md#dépannage).
+Le pont garde TURN en mémoire seulement : après son redémarrage, HA le lui
+renvoie à l'interrogation suivante (30 s au plus).
 
 ### Une caméra n'apparaît pas dans Frigate
 
 Voir les règles d'ajout automatique dans [Frigate](./frigate.md#ajout-automatique-des-caméras) :
-nom déjà pris (avertissement dans le journal HA), URL Frigate authentifiée
-(port 8971), caméra retirée volontairement de Frigate, ou intégration Frigate
-absente. Recharger Netvue Local après avoir installé l'intégration Frigate.
+nom déjà pris ou URL Frigate authentifiée (port 8971), signalés par la
+réparation **_Caméra_ non ajoutée à Frigate**, caméra retirée volontairement
+de Frigate, ou intégration Frigate absente. Recharger Netvue Local après
+avoir installé l'intégration Frigate.
+
+### L'alerte affiche seulement « person » au lieu de la phrase de l'IA
+
+Frigate n'a pas décrit la personne : l'événement n'a pas de description dans
+Frigate (**Explorer**). Avec `send_triggers.tracked_object_end: false`, une
+personne n'est décrite qu'après 10 images en mouvement ; un passage court
+n'est donc jamais décrit. Mettre `tracked_object_end: true` (configuration
+recommandée dans [Frigate](./frigate.md)) et garder une **Attente de la
+description de l'IA** d'environ 30 s.
 
 ### Frigate redémarre en boucle
 

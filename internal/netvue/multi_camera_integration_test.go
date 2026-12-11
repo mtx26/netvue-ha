@@ -35,7 +35,7 @@ func startMultiCameraPublisher(t *testing.T, output RTSPOutput, frames [][]byte)
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for i := 0; ; i++ {
-			if err := publisher.Push(frames[i%len(frames)], uint32(i*100)); err != nil {
+			if _, err := publisher.Push(frames[i%len(frames)], uint32(i*100)); err != nil {
 				if ctx.Err() == nil {
 					result = err
 				}

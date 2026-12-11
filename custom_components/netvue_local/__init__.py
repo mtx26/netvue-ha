@@ -17,9 +17,10 @@ from .alerts import async_setup_alerts, setup_offline_alerts
 from .bridge_api import BridgeError, async_delete_camera
 from .const import CONF_HOST, CONF_TURN_API_TOKEN, DOMAIN
 from .coordinator import NetvueCoordinator, async_apply_turn, entry_settings
-from .frigate import async_add_to_frigate
+from .frigate import async_add_to_frigate, async_listen_renames
 from .migration import (
     ISSUE_TURN_NOT_MIGRATED, async_merge_camera_entries, async_remove_retired_entities,
+    async_store_stream_names,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,6 +31,15 @@ PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR, Platform.
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_merge_camera_entries(hass)
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    # Entries of version 1 are merged by async_setup first; a newer version is unknown.
+    if entry.version != 2:
+        return False
+    if entry.minor_version < 2:
+        async_store_stream_names(hass, entry)
     return True
 
 
@@ -51,6 +61,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(hass, async_setup_alerts(hass, entry), f"{DOMAIN}_alerts")
     setup_offline_alerts(hass, entry)
+    entry.async_on_unload(async_listen_renames(hass, entry))
     cameras = [entry.subentries[subentry_id] for subentry_id in coordinator.cameras]
     entry.async_create_task(hass, async_add_to_frigate(hass, entry, cameras), f"{DOMAIN}_frigate")
     return True

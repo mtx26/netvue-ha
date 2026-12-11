@@ -12,6 +12,7 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "ffmpeg",
     "stream"
   ],
   "documentation": "https://github.com/mtx26/netvue-ha/blob/main/docs/README.md",
@@ -19,5 +20,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/mtx26/netvue-ha/issues",
   "single_config_entry": true,
-  "version": "0.17.1"
+  "version": "0.18.0"
 }

@@ -14,6 +14,20 @@ import (
 	"github.com/mtx26/netvue-ha/internal/netvue"
 )
 
+// Version identifies the build; the image sets it with
+// -ldflags "-X github.com/mtx26/netvue-ha/internal/manager.Version=<commit>".
+var Version = "dev"
+
+// revision rises with every change to the bridge's code (checked by CI): Home
+// Assistant flags a bridge older than the revision it was written with.
+const revision = 1
+
+type statusResponse struct {
+	Version  string   `json:"version"`
+	Revision int      `json:"revision"`
+	Cameras  []Camera `json:"cameras"`
+}
+
 type addCameraRequest struct {
 	Host       string `json:"host"`
 	StreamName string `json:"stream_name"`
@@ -66,14 +80,16 @@ func (manager *Manager) handleDiscovery(w http.ResponseWriter, r *http.Request) 
 }
 
 func (manager *Manager) handleStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string][]Camera{"cameras": manager.Cameras()})
+	writeJSON(w, http.StatusOK, statusResponse{Version: Version, Revision: revision, Cameras: manager.Cameras()})
 }
 
-func decodeRuntimeRequest(w http.ResponseWriter, r *http.Request, request any) bool {
+// decodeJSONRequest decodes a body of exactly one JSON object into request;
+// invalid is the error message of a body that does not decode.
+func decodeJSONRequest(w http.ResponseWriter, r *http.Request, request any, invalid string) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(request); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid settings request")
+		writeAPIError(w, http.StatusBadRequest, invalid)
 		return false
 	}
 	var trailing any
@@ -111,7 +127,7 @@ func (manager *Manager) handlePutWebRTCConfig(w http.ResponseWriter, r *http.Req
 		KeyID   *string `json:"key_id"`
 		Token   *string `json:"api_token"`
 	}
-	if !decodeRuntimeRequest(w, r, &request) {
+	if !decodeJSONRequest(w, r, &request, "invalid settings request") {
 		return
 	}
 	if request.Enabled == nil && request.KeyID == nil && request.Token == nil {
@@ -148,18 +164,7 @@ func (manager *Manager) handlePutWebRTCConfig(w http.ResponseWriter, r *http.Req
 
 func (manager *Manager) handleAddCamera(w http.ResponseWriter, r *http.Request) {
 	var request addCameraRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid camera request")
-		return
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		writeAPIError(w, http.StatusBadRequest, "request must contain one JSON object")
-		return
-	}
-	if r.Context().Err() != nil {
+	if !decodeJSONRequest(w, r, &request, "invalid camera request") || r.Context().Err() != nil {
 		return
 	}
 	camera, added, err := manager.AddCamera(request.Host, request.StreamName, request.Quality)
@@ -189,10 +194,7 @@ func (manager *Manager) handleGetCamera(w http.ResponseWriter, r *http.Request) 
 }
 
 func (manager *Manager) handleStartCamera(w http.ResponseWriter, r *http.Request) {
-	if r.Context().Err() != nil {
-		return
-	}
-	camera, started, err := manager.StartCamera(r.PathValue("host"))
+	camera, started, err := manager.StartCamera(r.Context(), r.PathValue("host"))
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -255,7 +257,11 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-var rtspListenRetry = 30 * time.Second
+// Variables so that tests can shorten the retry or observe the RTSP server.
+var (
+	rtspListenRetry = 30 * time.Second
+	listenRTSP      = netvue.ListenRTSP
+)
 
 // Run serves the control API on listenAddress and the camera streams in RTSP
 // on 127.0.0.1:8554.
@@ -271,14 +277,14 @@ func run(ctx context.Context, source, listenAddress, rtspAddress string) error {
 		return err
 	}
 	// During a stack update the previous bridge may still hold the port.
-	rtsp, err := netvue.ListenRTSP(rtspAddress)
+	rtsp, err := listenRTSP(rtspAddress)
 	for deadline := time.Now().Add(rtspListenRetry); err != nil && time.Now().Before(deadline); {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(time.Second):
 		}
-		rtsp, err = netvue.ListenRTSP(rtspAddress)
+		rtsp, err = listenRTSP(rtspAddress)
 	}
 	if err != nil {
 		return err
@@ -310,13 +316,20 @@ func run(ctx context.Context, source, listenAddress, rtspAddress string) error {
 	go func() {
 		serveResult <- server.Serve(listener)
 	}()
+	rtspStopped := make(chan error, 1)
+	go func() {
+		rtspStopped <- rtsp.Wait()
+	}()
 
 	var serveErr error
 	select {
 	case err := <-serveResult:
 		if !errors.Is(err, http.ErrServerClosed) {
-			serveErr = err
+			serveErr = fmt.Errorf("serve control API: %w", err)
 		}
+	case err := <-rtspStopped:
+		// The exit makes Swarm restart the bridge.
+		serveErr = fmt.Errorf("RTSP server stopped: %w", err)
 	case <-ctx.Done():
 	}
 
@@ -326,9 +339,6 @@ func run(ctx context.Context, source, listenAddress, rtspAddress string) error {
 	serverErr := server.Shutdown(shutdownCtx)
 	if serverErr != nil {
 		_ = server.Close()
-	}
-	if serveErr != nil {
-		serveErr = fmt.Errorf("serve control API: %w", serveErr)
 	}
 	if managerErr != nil {
 		managerErr = fmt.Errorf("stop camera sessions: %w", managerErr)

@@ -2,6 +2,8 @@ module github.com/mtx26/netvue-ha
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/bluenviron/gortsplib/v5 v5.7.0
 	github.com/bluenviron/mediacommon/v2 v2.10.0

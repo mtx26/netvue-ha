@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -14,13 +15,11 @@ import (
 )
 
 func TestSessionDiscoveryCallbackReceivesMetadataBeforeAuthentication(t *testing.T) {
-	signal := -39
 	camera := netvuetest.Start(t, netvuetest.Options{
 		Host:            netvuetest.AllocHost(45),
 		SerialNumber:    "callback-serial",
 		FirmwareVersion: "callback-fw",
 		WiFiSSID:        "callback-network",
-		WiFiSignalLevel: &signal,
 		RejectLogins:    1,
 	})
 	server, _ := startTestRTSPServer(t)
@@ -39,9 +38,7 @@ func TestSessionDiscoveryCallbackReceivesMetadataBeforeAuthentication(t *testing
 		discovered.Metadata == nil ||
 		discovered.Metadata.SerialNumber != "callback-serial" ||
 		discovered.Metadata.FirmwareVersion != "callback-fw" ||
-		discovered.Metadata.WiFiSSID != "callback-network" ||
-		discovered.Metadata.WiFiSignalLevel == nil ||
-		*discovered.Metadata.WiFiSignalLevel != signal {
+		discovered.Metadata.WiFiSSID != "callback-network" {
 		t.Fatalf("discovery callback result = %+v", discovered)
 	}
 	if got := camera.State().LiveRequests; got != 0 {
@@ -635,6 +632,61 @@ func TestReceiveLiveConfirmationVersions(t *testing.T) {
 	}
 }
 
+// A=11 carries an ENvCameraCMDError code (APK); P=[2] was seen on a real camera.
+func TestReceiveLiveFailsAtOnceOnCameraErrorBeforeConfirmation(t *testing.T) {
+	tests := []struct {
+		params any
+		want   string
+	}{
+		{[]int{4}, "camera session limit reached (SESSIONS_LIMIT_EXCESS)"},
+		{[]int{2}, "playback file not found (PLAYBACK_FILE_NOT_FOUND)"},
+		{[]int{1}, "camera token invalid (TOKEN_INVALID)"},
+		{[]int{99}, "unrecognized camera error code"},
+		{nil, "unrecognized camera error code"},
+	}
+	for _, test := range tests {
+		t.Run(test.want, func(t *testing.T) {
+			client, server := testPipe(t)
+			cameraError := mustEncodeCommand(t, []map[string]any{{"A": 11, "V": 1, "C": 0, "P": test.params}})
+			go func() { _ = writeFull(server, cameraError) }()
+			started := time.Now()
+			err := receiveLiveWithTimeouts(contextWithTimeout(t), client, &generationTestPublisher{}, 5*time.Second, 5*time.Second)
+			if !errors.Is(err, ErrCameraError) || time.Since(started) > 500*time.Millisecond {
+				t.Fatalf("error = %v after %v, want an immediate camera error", err, time.Since(started))
+			}
+			if got, want := SessionDiagnostic(err), "Camera reported an error [LIVE response]: "+test.want; got != want {
+				t.Fatalf("diagnostic = %q, want %q", got, want)
+			}
+			if !retryableSessionError(err) {
+				t.Fatal("a camera error must keep the supervisor's retries")
+			}
+		})
+	}
+}
+
+// Without evidence of its effect, an A=11 during an established LIVE is ignored.
+func TestReceiveLiveIgnoresCameraErrorAfterConfirmation(t *testing.T) {
+	client, server := testPipe(t)
+	publisher := &generationTestPublisher{}
+	packets := [][]byte{
+		liveConfirmationPacket(t),
+		mustEncodeCommand(t, []map[string]any{{"A": 11, "V": 1, "C": 0, "P": []int{4}}}),
+		mediaPacket(1, []byte{1}),
+	}
+	go func() {
+		for _, packet := range packets {
+			if writeFull(server, packet) != nil {
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, errSessionDurationElapsed)
+	defer cancel()
+	if err := receiveLive(ctx, client, publisher); err != nil || publisher.CurrentPublicationFrames() == 0 {
+		t.Fatalf("receiveLive() = %v, published %d; want the video to continue", err, publisher.CurrentPublicationFrames())
+	}
+}
+
 func contextWithTimeout(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -970,6 +1022,7 @@ func TestReceiveLiveRejectsRepeatedVideoTimestampAndPayload(t *testing.T) {
 	receiver := liveReceiver{
 		ctx:            context.Background(),
 		publisher:      publisher,
+		log:            slog.Default(),
 		startupTimeout: time.Second,
 		silenceTimeout: time.Second,
 		observe:        func(event SessionEvent) { observed = append(observed, event) },
@@ -1021,12 +1074,12 @@ type realAudioTestPublisher struct {
 	secondVideo chan struct{}
 }
 
-func (publisher *realAudioTestPublisher) Push(accessUnit []byte, timestamp uint32) error {
-	err := publisher.generationTestPublisher.Push(accessUnit, timestamp)
+func (publisher *realAudioTestPublisher) Push(accessUnit []byte, timestamp uint32) (h264AccessUnitInfo, error) {
+	info, err := publisher.generationTestPublisher.Push(accessUnit, timestamp)
 	if accessUnit[0] == 2 {
 		close(publisher.secondVideo)
 	}
-	return err
+	return info, err
 }
 
 func (publisher *realAudioTestPublisher) ExpectAudio() {}
@@ -1079,11 +1132,11 @@ type blockedPushPublisher struct {
 	release chan struct{}
 }
 
-func (publisher *blockedPushPublisher) Push(accessUnit []byte, timestamp uint32) error {
+func (publisher *blockedPushPublisher) Push(accessUnit []byte, timestamp uint32) (h264AccessUnitInfo, error) {
 	if accessUnit[0] == 2 {
 		close(publisher.entered)
 		<-publisher.release
-		return net.ErrClosed
+		return h264AccessUnitInfo{}, net.ErrClosed
 	}
 	return publisher.generationTestPublisher.Push(accessUnit, timestamp)
 }
@@ -1100,7 +1153,7 @@ func (conn *readDeadlineRaceConn) SetReadDeadline(time.Time) error {
 	return net.ErrClosed
 }
 
-func (publisher *generationTestPublisher) Push(accessUnit []byte, _ uint32) error {
+func (publisher *generationTestPublisher) Push(accessUnit []byte, _ uint32) (h264AccessUnitInfo, error) {
 	switch accessUnit[0] {
 	case 1:
 		publisher.generation = 1
@@ -1123,7 +1176,7 @@ func (publisher *generationTestPublisher) Push(accessUnit []byte, _ uint32) erro
 			close(publisher.pushed)
 		}
 	}
-	return nil
+	return h264AccessUnitInfo{}, nil
 }
 
 func (publisher *generationTestPublisher) PublishedFrames() uint64 {
@@ -1187,5 +1240,5 @@ func receiveLiveWithTalkController(
 	requestAudio bool,
 	live *LiveTalkback,
 ) error {
-	return receiveLiveObserved(ctx, conn, publisher, startupTimeout, silenceTimeout, requestAudio, live, nil, QualityAuto)
+	return receiveLiveObserved(ctx, conn, publisher, slog.Default(), startupTimeout, silenceTimeout, requestAudio, live, nil, QualityAuto)
 }

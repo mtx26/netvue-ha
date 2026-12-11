@@ -48,6 +48,8 @@ func SessionDiagnostic(err error) string {
 	switch {
 	case errors.Is(err, ErrAuthenticationRejected):
 		category = "Camera authentication rejected"
+	case errors.Is(err, ErrCameraError):
+		category = "Camera reported an error"
 	case errors.Is(err, ErrVideoFatal):
 		category = "Video publication failed"
 	case errors.Is(err, ErrUnsupportedAudioParameters):

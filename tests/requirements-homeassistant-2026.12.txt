@@ -1,0 +1,9 @@
+# Same set as requirements-homeassistant.txt (minimum supported version), for
+# the newest Home Assistant release tested by CI. Pins follow that release's
+# package_constraints.txt.
+homeassistant==2026.12.2
+PyTurboJPEG==1.8.3
+av==19.0.2
+numpy==2.3.2
+paho-mqtt==2.1.0
+pytest==9.2.0

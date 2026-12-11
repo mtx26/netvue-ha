@@ -124,9 +124,7 @@ func TestParseDiscoveryValidatesSourceAndEndpoint(t *testing.T) {
 	if result.metadata == nil ||
 		result.metadata.SerialNumber != "fake-id" ||
 		result.metadata.FirmwareVersion != "fake-fw" ||
-		result.metadata.WiFiSSID != "local-wifi" ||
-		result.metadata.WiFiSignalLevel == nil ||
-		*result.metadata.WiFiSignalLevel != -47 {
+		result.metadata.WiFiSSID != "local-wifi" {
 		t.Fatalf("unexpected discovery metadata: %+v", result.metadata)
 	}
 	if capabilities := result.metadata.Capabilities; capabilities == nil ||
@@ -140,7 +138,8 @@ func TestParseDiscoveryValidatesSourceAndEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sensitive := range []string{"fake-key", "offline-token", "unverified"} {
+	// The camera's signal level, always 0 on real cameras, is not exposed either.
+	for _, sensitive := range []string{"fake-key", "offline-token", "unverified", "wifi_signal_level"} {
 		if bytes.Contains(serialized, []byte(sensitive)) {
 			t.Fatalf("discovery API result exposed %q: %s", sensitive, serialized)
 		}
@@ -214,7 +213,7 @@ func TestParseDiscoveryAcceptsOlderAndIncompleteOptionalFields(t *testing.T) {
 			}
 			if test.name == "malformed optional values are ignored" {
 				if result.metadata.SerialNumber != "" || result.metadata.FirmwareVersion != "" ||
-					result.metadata.WiFiSSID != "" || result.metadata.WiFiSignalLevel != nil {
+					result.metadata.WiFiSSID != "" {
 					t.Fatalf("malformed optional values were retained: %+v", result.metadata)
 				}
 				if result.metadata.Capabilities == nil ||
@@ -228,7 +227,6 @@ func TestParseDiscoveryAcceptsOlderAndIncompleteOptionalFields(t *testing.T) {
 }
 
 func TestDiscoveryResultFromSimulator(t *testing.T) {
-	signal := -37
 	camera := netvuetest.Start(t, netvuetest.Options{
 		Host:            netvuetest.AllocHost(44),
 		SerialNumber:    "sim-serial",
@@ -238,7 +236,6 @@ func TestDiscoveryResultFromSimulator(t *testing.T) {
 		Light:           false,
 		SDCard:          true,
 		WiFiSSID:        "synthetic-wifi",
-		WiFiSignalLevel: &signal,
 	})
 	device, err := discover(context.Background(), "127.0.0.1", camera.Host())
 	if err != nil {
@@ -249,9 +246,7 @@ func TestDiscoveryResultFromSimulator(t *testing.T) {
 		result.Metadata == nil ||
 		result.Metadata.SerialNumber != "sim-serial" ||
 		result.Metadata.FirmwareVersion != "sim-fw-2" ||
-		result.Metadata.WiFiSSID != "synthetic-wifi" ||
-		result.Metadata.WiFiSignalLevel == nil ||
-		*result.Metadata.WiFiSignalLevel != signal {
+		result.Metadata.WiFiSSID != "synthetic-wifi" {
 		t.Fatalf("discovery result = %+v", result)
 	}
 	if capabilities := result.Metadata.Capabilities; capabilities == nil ||

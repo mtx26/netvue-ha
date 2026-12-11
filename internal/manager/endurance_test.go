@@ -129,7 +129,7 @@ func TestManagerEnduranceBoundedLifecycleChurn(t *testing.T) {
 		if stopErr != nil {
 			t.Fatalf("cycle %d StopCamera() error = %v", i, stopErr)
 		}
-		if _, startedAgain, err := manager.StartCamera(host); err != nil || !startedAgain {
+		if _, startedAgain, err := manager.StartCamera(context.Background(), host); err != nil || !startedAgain {
 			t.Fatalf("cycle %d StartCamera() = started %v, error %v", i, startedAgain, err)
 		}
 		waitStart()
@@ -236,7 +236,7 @@ func TestManagerEnduranceFiniteConcurrentWorkloadAndCancellation(t *testing.T) {
 					errs <- fmt.Errorf("stop %s cycle %d: %w", host, cycle, err)
 					return
 				}
-				if _, startedAgain, err := manager.StartCamera(host); err != nil || !startedAgain {
+				if _, startedAgain, err := manager.StartCamera(ctx, host); err != nil || !startedAgain {
 					errs <- fmt.Errorf("start %s cycle %d: started %v, error %v", host, cycle, startedAgain, err)
 					return
 				}
@@ -273,19 +273,9 @@ func TestManagerEnduranceFiniteConcurrentWorkloadAndCancellation(t *testing.T) {
 }
 
 func BenchmarkManagerEnduranceLifecycle(b *testing.B) {
-	manager, err := newManager(context.Background(), "192.168.10.2", func(ctx context.Context, _, _, _ string) error {
+	manager := newTestManager(b, func(ctx context.Context, _, _, _ string) error {
 		<-ctx.Done()
 		return nil
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := manager.Close(ctx); err != nil {
-			b.Errorf("Manager.Close() error = %v", err)
-		}
 	})
 
 	b.ReportAllocs()
@@ -297,7 +287,7 @@ func BenchmarkManagerEnduranceLifecycle(b *testing.B) {
 		if _, err := manager.StopCamera(context.Background(), "192.168.10.20"); err != nil {
 			b.Fatal(err)
 		}
-		if _, started, err := manager.StartCamera("192.168.10.20"); err != nil || !started {
+		if _, started, err := manager.StartCamera(context.Background(), "192.168.10.20"); err != nil || !started {
 			b.Fatalf("StartCamera() = started %v, error %v", started, err)
 		}
 		if deleted, err := manager.DeleteCamera(context.Background(), "192.168.10.20"); err != nil || !deleted {
@@ -307,22 +297,10 @@ func BenchmarkManagerEnduranceLifecycle(b *testing.B) {
 }
 
 func BenchmarkManagerHealthSnapshot(b *testing.B) {
-	manager, err := newManager(context.Background(), "192.168.10.2", func(ctx context.Context, _, _, _ string) error {
+	manager := newTestManager(b, func(ctx context.Context, _, _, _ string) error {
 		<-ctx.Done()
 		return nil
 	})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		if err := manager.Close(context.Background()); err != nil {
-			b.Error(err)
-		}
-	})
-	manager.runObserved = func(ctx context.Context, _, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
-		<-ctx.Done()
-		return nil
-	}
 	for i := 0; i < 16; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 20+i)
 		if _, _, err := manager.AddCamera(host, fmt.Sprintf("bench_%d", i), ""); err != nil {
@@ -341,19 +319,9 @@ func BenchmarkManagerHealthSnapshot(b *testing.B) {
 }
 
 func BenchmarkManagerEnduranceCameraSnapshot(b *testing.B) {
-	manager, err := newManager(context.Background(), "192.168.10.2", func(ctx context.Context, _, _, _ string) error {
+	manager := newTestManager(b, func(ctx context.Context, _, _, _ string) error {
 		<-ctx.Done()
 		return nil
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := manager.Close(ctx); err != nil {
-			b.Errorf("Manager.Close() error = %v", err)
-		}
 	})
 	for i := 0; i < 16; i++ {
 		host := fmt.Sprintf("192.168.10.%d", 20+i)

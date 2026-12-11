@@ -121,16 +121,25 @@ Règles :
 - les caméras sont proposées l'une après l'autre, et l'intégration Frigate
   n'est rechargée qu'une fois si l'une d'elles a été ajoutée ;
 - une caméra retirée ensuite de Frigate n'y revient pas ;
-- un nom déjà pris dans Frigate n'est jamais écrasé (avertissement dans le
-  journal HA) ;
-- si l'IPv4 d'une caméra change (⋮ → **Reconfigurer**), sa caméra Frigate et
-  son flux go2rtc passent sur le nouveau flux du pont, à chaud et sous le même
-  nom (alertes inchangées) ; Frigate injoignable, ou qui ne montre pas encore
-  la caméra (juste ajoutée) : réessayé au chargement suivant ;
-- renommer une caméra dans HA garde son nom dans Frigate et ses alertes ;
+- un nom déjà pris dans Frigate n'est jamais écrasé ;
+- si l'IPv4 d'une caméra change (⋮ → **Reconfigurer**, ou suivi
+  automatique), son flux du pont garde son nom : Frigate et ses alertes n'ont
+  rien à changer ;
+- à la mise à jour depuis une version antérieure à 0.18, une caméra dont
+  Frigate lisait encore l'ancienne adresse (changement pas encore suivi) prend
+  le nom de ce flux, sauf s'il est celui d'une autre caméra ;
+- renommer une caméra dans HA (**Reconfigurer**, ou page de l'appareil)
+  change son nom affiché dans Frigate (`friendly_name`, appliqué sans
+  redémarrage) ; son nom Frigate, qui désigne ses enregistrements, ses
+  entités et ses alertes, ne change pas ;
 - rien d'autre n'est jamais modifié ni supprimé dans Frigate ;
-- une URL authentifiée (port 8971) est refusée : ajouter alors la caméra avec
-  l'assistant de Frigate ;
+- une URL authentifiée (port 8971) est refusée : donner à l'intégration
+  Frigate l'URL du port interne, ou ajouter la caméra avec l'assistant de
+  Frigate ;
+- une caméra refusée (nom pris, port authentifié…) a une réparation HA
+  **_Caméra_ non ajoutée à Frigate**, retirée une fois la caméra dans Frigate ;
+  refusée, ou Frigate injoignable, elle est réessayée à chaque chargement de
+  Netvue Local ;
 - le son du direct et le micro de Frigate n'arrivent qu'à son prochain
   redémarrage ;
 - si le sous-flux est désactivé sur le pont (`NETVUE_SUB_STREAM=0`), corriger
@@ -244,8 +253,10 @@ La description IA d'une personne arrive ensuite (10 à 30 s) :
   objet, la fait sonner. Rien ne va au journal.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
-(« Caméra hors ligne »), à toute heure, puis son retour, sans son. Les
-**Caméras** cochées s'appliquent ; les heures, la présence et le délai non.
+(« Caméra hors ligne »), à toute heure, puis son retour, sans son ; une seule
+fois par coupure, même si Netvue Local est rechargé entre-temps (cette mémoire
+repart de zéro au redémarrage de HA). Les **Caméras** cochées s'appliquent ;
+les heures, la présence et le délai non.
 
 Le parcours complet, de la détection Frigate au téléphone :
 
@@ -334,10 +345,12 @@ pas les colis ni les livreurs : il faut un modèle
 Une caméra est reconnue par son nom dans Frigate : celui que Netvue Local lui
 a donné, ou celui sous lequel il l'a trouvée en lisant le flux du pont (pour
 une source go2rtc, le nom du flux go2rtc) ; renommer ensuite la caméra dans
-HA ne coupe pas ses alertes. À chaque démarrage de Frigate (message MQTT
-`frigate/available`), Netvue Local retrouve chaque caméra par le flux du pont
-qu'elle lit : une caméra renommée dans Frigate, ce qui le redémarre, garde ses
-alertes. Frigate s'annonce avant que son API réponde : Netvue Local réessaie
+HA ne coupe pas ses alertes, qui prennent son nouveau nom. À chaque démarrage
+de Frigate (message MQTT `frigate/available`, aussi reçu à chaque chargement de
+Netvue Local), Netvue Local retrouve chaque caméra par le flux du pont qu'elle
+lit : une caméra renommée dans Frigate, ce qui le redémarre, garde ses
+alertes. Il donne aussi à chacune, dans Frigate, le nom qu'elle a dans HA :
+un nom affiché changé dans Frigate seul est remplacé par celui de HA. Frigate s'annonce avant que son API réponde : Netvue Local réessaie
 pendant une minute. Une caméra dont ce nom n'est pas connu (proposée
 par une version antérieure, Frigate absent, nom déjà pris) est reconnue par le
 nom tiré de celui de HA (`Entrée` → `entree`).
@@ -405,9 +418,11 @@ Avec Google Gemini :
        enabled: true
        objects: [person]
        send_triggers:
-         # Une description par personne, après 10 images en mouvement, sans
-         # attendre qu'elle parte : une seconde, à la fin, referait le texte.
-         tracked_object_end: false
+         # À la fin du suivi : un passage court (moins de 10 images en
+         # mouvement) n'est jamais décrit sans elle. Une personne qui reste est
+         # décrite dès 10 images, puis à sa sortie ; ce second texte remplace
+         # le premier sans faire sonner.
+         tracked_object_end: true
          after_significant_updates: 10
        object_prompts:
          person: >-
@@ -435,7 +450,7 @@ cameras:
   garage:
     ffmpeg:
       inputs:
-        - path: rtsp://127.0.0.1:8554/netvue_192_168_129_2
+        - path: rtsp://127.0.0.1:8554/netvue_ab12cd34
           roles: [detect, record]
     detect:
       width: 1280

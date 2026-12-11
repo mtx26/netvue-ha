@@ -61,7 +61,7 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 
 | Méthode et chemin | Rôle |
 |---|---|
-| `GET /api/v1/status` | `{"cameras": [...]}` : état de toutes les caméras |
+| `GET /api/v1/status` | `{"version": "…", "revision": 1, "cameras": [...]}` : version du pont, révision de son code et état de toutes les caméras |
 | `GET /api/v1/cameras/{host}` | État d'une caméra (404 si absente) |
 | `POST /api/v1/cameras` | Ajoute `{host, stream_name, quality}` et démarre ; `quality` vaut `hd` (par défaut) ou `sd` ; idempotent (202 si ajoutée, 200 si déjà présente, 409 si présente avec un autre nom ou une autre qualité) |
 | `POST /api/v1/cameras/{host}/start` | Relance une session arrêtée ou en échec |
@@ -84,7 +84,7 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
   "error": "…seulement en échec…",
   "connection_port": 5555,
   "metadata": {"serial_number": "…", "firmware_version": "…",
-               "wifi_ssid": "…", "wifi_signal_level": 0,
+               "wifi_ssid": "…",
                "capabilities": {"audio": true}},
   "sub_stream": {"state": "connected", "last_frame_at": "…", "error": "…"},
   "health": {"state": "connected", "last_frame_at": "…",
@@ -101,13 +101,25 @@ authentification : ne jamais la publier. `{host}` est l'IPv4 de la caméra.
 `unavailable`. `sub_stream` est absent si le sous-flux est désactivé ou si
 la caméra est en `sd`. Les champs `metadata`, `health`, `sub_stream`,
 `connection_port`, `error` et `last_error` sont facultatifs. Erreurs : 400 requête invalide, 404 inconnue,
-409 conflit, 503 gestionnaire arrêté, avec `{"error": "…"}`.
+409 conflit, 503 gestionnaire arrêté ou requête abandonnée par le client
+pendant une autre opération sur la caméra, avec `{"error": "…"}`.
 
 Un nom de flux est unique et ne peut pas finir par `_sd`.
 
+`version` est fixée à la compilation (le commit pour l'image publiée, `dev`
+sinon) et journalisée au démarrage. `revision` (entier, `revision` dans
+`internal/manager/http.go`) augmente de un à chaque version du code du pont
+(fichiers Go hors tests sous `cmd/` et `internal/`), d'elle-même avec le hook
+`pre-commit` (voir [Tests](testing.md#démarrer)) ; Netvue Local demande la
+révision avec laquelle il a été écrit (`BRIDGE_REVISION`, égale) et signale un
+pont plus ancien par la réparation **Pont Netvue à mettre à jour**. La CI
+vérifie les deux règles (voir [Tests](testing.md#ce-que-vérifie-la-ci)).
+
 `netvue-bridge healthcheck` interroge `GET /api/v1/status` (3 s au plus) :
 c'est le contrôle de santé de l'image, qui fait remplacer par Swarm un pont
-dont l'API ne répond plus. La stack relance le pont sans limite de
+dont l'API ne répond plus. Si le serveur RTSP s'arrête de lui-même (sa
+bibliothèque l'arrête à la première erreur d'acceptation de connexion),
+`serve` se termine en erreur. La stack relance le pont sans limite de
 tentatives.
 
 ## Serveur RTSP
@@ -132,6 +144,18 @@ protocole ou de trame restent fatales : ne pas les réessayer indéfiniment sans
 preuve qu'elles sont passagères. Les journaux ne contiennent ni données
 brutes, ni clé caméra, ni erreur système reçue ; ils contiennent l'IPv4 des
 caméras.
+
+Une erreur signalée par la caméra (`A=11`) en réponse à la demande LIVE
+arrête aussitôt la session, sans attendre l'échéance de démarrage, avec le
+diagnostic `Camera reported an error [LIVE response]` suivi du code nommé
+(par exemple `camera session limit reached (SESSIONS_LIMIT_EXCESS)`) ; elle
+reste réessayée comme une coupure. Une `A=11` reçue pendant un LIVE établi
+est ignorée.
+
+Les messages d'une session portent `camera` (IPv4) et `stream` (chemin RTSP,
+`/<stream_name>` ou `/<stream_name>_sd`). Chaque connexion journalise sa
+première image publiée (`Netvue camera stream published`, avec la
+résolution) : une reprise après des essais en échec y est visible.
 
 ## Limites vidéo
 

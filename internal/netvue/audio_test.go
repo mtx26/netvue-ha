@@ -95,6 +95,19 @@ func TestParseAudioParameters(t *testing.T) {
 	}
 }
 
+// newTestAudioTrack returns the track of frame with its RTP format.
+func newTestAudioTrack(t *testing.T, frame audioFrame, parameters *audioParameters) (*audioTrack, mpeg4audio.ADTSPackets) {
+	t.Helper()
+	track, aac, err := newAudioTrack(frame, parameters)
+	if err == nil {
+		err = track.setFormat()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &track, aac
+}
+
 func TestNewAACTrackParsesADTSAndCreatesRTPPackets(t *testing.T) {
 	adts, err := (mpeg4audio.ADTSPackets{{
 		Type:          mpeg4audio.ObjectTypeAACLC,
@@ -107,10 +120,7 @@ func TestNewAACTrackParsesADTSAndCreatesRTPPackets(t *testing.T) {
 	}
 	frame := audioFrame{payload: adts}
 	parameters := &audioParameters{sampleRate: 8000, sampleSize: 1, channels: 1}
-	track, err := newAudioTrack(frame, parameters)
-	if err != nil {
-		t.Fatal(err)
-	}
+	track, aac := newTestAudioTrack(t, frame, parameters)
 	audioFormat, ok := track.format.(*format.MPEG4Audio)
 	if !ok || audioFormat.Config.SampleRate != 8000 || audioFormat.Config.ChannelConfig != 1 {
 		t.Fatalf("unexpected AAC format: %#v", track.format)
@@ -119,7 +129,7 @@ func TestNewAACTrackParsesADTSAndCreatesRTPPackets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packets, err := track.encode(frame, encoder, nil)
+	packets, err := track.encode(frame, aac, encoder, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,22 +153,19 @@ func TestAudioRTPClockDoesNotOverlapMultiAUPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	track, err := newAudioTrack(audioFrame{payload: multi}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	track, multiAUs := newTestAudioTrack(t, audioFrame{payload: multi}, nil)
 	encoder, err := track.format.(*format.MPEG4Audio).CreateEncoder()
 	if err != nil {
 		t.Fatal(err)
 	}
 	publisher := &videoPublisher{audioTrack: track, videoRTPStart: 90_000}
 	publisher.clock.update(1000)
-	first, err := track.encode(audioFrame{payload: multi}, encoder, nil)
+	first, err := track.encode(audioFrame{payload: multi}, multiAUs, encoder, nil)
 	if err != nil || len(first) != 2 {
 		t.Fatalf("two-AU packetization: packets=%d err=%v", len(first), err)
 	}
 	publisher.timestampAudioPackets(1000, first)
-	second, err := track.encode(audioFrame{payload: single}, encoder, nil)
+	second, err := track.encode(audioFrame{payload: single}, mpeg4audio.ADTSPackets{au}, encoder, nil)
 	if err != nil || len(second) != 1 {
 		t.Fatalf("one-AU packetization: packets=%d err=%v", len(second), err)
 	}
@@ -181,15 +188,12 @@ func TestAudioRTPClockHandlesFragmentsWrapAndSourceGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := audioFrame{payload: data}
-	track, err := newAudioTrack(frame, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	track, aac := newTestAudioTrack(t, frame, nil)
 	encoder, err := track.format.(*format.MPEG4Audio).CreateEncoder()
 	if err != nil {
 		t.Fatal(err)
 	}
-	packets, err := track.encode(frame, encoder, nil)
+	packets, err := track.encode(frame, aac, encoder, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +213,7 @@ func TestAudioRTPClockHandlesFragmentsWrapAndSourceGap(t *testing.T) {
 	if packets[len(packets)-1].packet.Timestamp >= firstTimestamp {
 		t.Fatal("test did not cross the RTP uint32 timestamp wrap")
 	}
-	next, err := track.encode(frame, encoder, nil)
+	next, err := track.encode(frame, aac, encoder, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +221,7 @@ func TestAudioRTPClockHandlesFragmentsWrapAndSourceGap(t *testing.T) {
 	if got := next[0].packet.Timestamp - firstTimestamp; got != 2048 {
 		t.Fatalf("next frame RTP offset across wrap = %d, want 2048", got)
 	}
-	later, err := track.encode(frame, encoder, nil)
+	later, err := track.encode(frame, aac, encoder, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,22 +233,19 @@ func TestAudioRTPClockHandlesFragmentsWrapAndSourceGap(t *testing.T) {
 
 func TestAudioRTPClockAvoidsOverlapBetweenFragmentedPCMFrames(t *testing.T) {
 	frame := audioFrame{pcm: true, payload: make([]byte, 4000)}
-	track, err := newAudioTrack(frame, &audioParameters{sampleRate: 8000, channels: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	track, _ := newTestAudioTrack(t, frame, &audioParameters{sampleRate: 8000, channels: 1})
 	encoder, err := track.format.(*format.LPCM).CreateEncoder()
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := track.encode(frame, nil, encoder)
+	first, err := track.encode(frame, nil, nil, encoder)
 	if err != nil || len(first) < 2 {
 		t.Fatalf("fragmented PCM: packets=%d err=%v", len(first), err)
 	}
 	publisher := &videoPublisher{audioTrack: track}
 	publisher.clock.update(1000)
 	publisher.timestampAudioPackets(1000, first)
-	second, err := track.encode(frame, nil, encoder)
+	second, err := track.encode(frame, nil, nil, encoder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,10 +258,7 @@ func TestAudioRTPClockAvoidsOverlapBetweenFragmentedPCMFrames(t *testing.T) {
 func TestNewPCMTrackPacketizesNetworkByteOrderL16(t *testing.T) {
 	frame := audioFrame{payload: []byte{0x34, 0x12}, pcm: true}
 	parameters := &audioParameters{sampleRate: 16000, sampleSize: 1, channels: 1}
-	track, err := newAudioTrack(frame, parameters)
-	if err != nil {
-		t.Fatal(err)
-	}
+	track, _ := newTestAudioTrack(t, frame, parameters)
 	pcmFormat, ok := track.format.(*format.LPCM)
 	if !ok {
 		t.Fatalf("audio format = %T, want LPCM", track.format)
@@ -269,7 +267,7 @@ func TestNewPCMTrackPacketizesNetworkByteOrderL16(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packets, err := track.encode(frame, nil, encoder)
+	packets, err := track.encode(frame, nil, nil, encoder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,13 +277,13 @@ func TestNewPCMTrackPacketizesNetworkByteOrderL16(t *testing.T) {
 }
 
 func TestNewAudioTrackRejectsUnsupportedPCMAndMalformedAAC(t *testing.T) {
-	if _, err := newAudioTrack(
+	if _, _, err := newAudioTrack(
 		audioFrame{payload: []byte{1}, pcm: true},
 		nil,
 	); !errors.Is(err, ErrAudioFrame) || errors.Is(err, ErrProtocol) {
 		t.Fatalf("unsupported PCM error = %v, want ErrAudioFrame without ErrProtocol", err)
 	}
-	if _, err := newAudioTrack(audioFrame{payload: []byte{1}}, nil); !errors.Is(err, ErrAudioFrame) {
+	if _, _, err := newAudioTrack(audioFrame{payload: []byte{1}}, nil); !errors.Is(err, ErrAudioFrame) {
 		t.Fatalf("malformed AAC error = %v, want ErrAudioFrame", err)
 	}
 }
@@ -427,13 +425,13 @@ func TestPublisherWaitsForSelectedAudioBeforeTheFirstDescription(t *testing.T) {
 	audio := netvuetest.SilentADTS(8000, 1, 2)
 	publisher.ExpectAudio()
 	// The camera sends its first IDR before its first audio frame.
-	if err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 0 {
+	if _, err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 0 {
 		t.Fatalf("published before the selected audio: generation=%d err=%v", publisher.Generation(), err)
 	}
 	if err := publisher.PushAudio(audioFrame{timestamp: 10, payload: audio[0]}, parameters); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push(testIDR, 40); err != nil || publisher.audioMedia == nil {
+	if _, err := publisher.Push(testIDR, 40); err != nil || publisher.audioMedia == nil {
 		t.Fatalf("first description without audio: err=%v", err)
 	}
 	if err := publisher.PushAudio(audioFrame{timestamp: 50, payload: audio[1]}, parameters); err != nil {
@@ -451,7 +449,7 @@ func TestPublisherStartsWithoutSelectedAudioThatNeverComes(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	publisher.ExpectAudio()
 	publisher.audioDeadline = time.Now().Add(-time.Millisecond)
-	if err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 1 || publisher.audioMedia != nil {
+	if _, err := publisher.Push(testIDR, 0); err != nil || publisher.Generation() != 1 || publisher.audioMedia != nil {
 		t.Fatalf("video-only publication after the audio wait: generation=%d err=%v", publisher.Generation(), err)
 	}
 }

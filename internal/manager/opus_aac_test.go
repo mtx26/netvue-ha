@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,7 +73,7 @@ func TestOpusAACStreamingFFmpeg(t *testing.T) {
 	source := &testAudioSource{ctx: ctx, packets: make(chan *rtp.Packet, 200)}
 	sink := &testTalkSink{first: make(chan struct{})}
 	done := make(chan error, 1)
-	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink) }()
+	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink, slog.Default()) }()
 	source.packets <- &rtp.Packet{
 		Header: rtp.Header{SequenceNumber: 65535, Padding: true}, PaddingSize: 20,
 	}
@@ -120,7 +121,7 @@ func TestOpusAACRealTimeFirstFrame(t *testing.T) {
 	source := &testAudioSource{ctx: ctx, packets: make(chan *rtp.Packet, 4)}
 	sink := &testTalkSink{first: make(chan struct{})}
 	done := make(chan error, 1)
-	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink) }()
+	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink, slog.Default()) }()
 	start := time.Now()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
@@ -165,7 +166,7 @@ func TestOpusAACEncoderEarlyExit(t *testing.T) {
 	source := &testAudioSource{ctx: ctx, packets: make(chan *rtp.Packet)}
 	sink := &testTalkSink{first: make(chan struct{})}
 	done := make(chan error, 1)
-	go func() { done <- transcodeOpusToAAC(ctx, executable, source, sink) }()
+	go func() { done <- transcodeOpusToAAC(ctx, executable, source, sink, slog.Default()) }()
 	select {
 	case err := <-done:
 		if err == nil || ctx.Err() != nil {
@@ -271,7 +272,7 @@ func TestOpusAACNonSilentSignal(t *testing.T) {
 	close(source.packets)
 	sink := &testTalkSink{first: make(chan struct{})}
 	done := make(chan error, 1)
-	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink) }()
+	go func() { done <- transcodeOpusToAAC(ctx, ffmpeg, source, sink, slog.Default()) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -300,7 +301,7 @@ func TestOpusRTPReorderLossAndDTX(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pcm bytes.Buffer
-	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1); err != nil {
+	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
 	// Four 20ms packets plus 140ms timestamp gap for one lost packet.
@@ -321,7 +322,7 @@ func TestOpusDTXDoesNotReplaySilence(t *testing.T) {
 	close(source.packets)
 	decoder, _ := opus.NewDecoderWithOutput(8000, 1)
 	var pcm bytes.Buffer
-	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1); err != nil {
+	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
 	if pcm.Len() != 2*160*2 {
@@ -355,7 +356,7 @@ func TestOpusRTPPaddingDoesNotInterruptMicrophone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pcm bytes.Buffer
-	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1); err != nil {
+	if err := readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
 	if pcm.Len() != 2*160*2 {
@@ -374,7 +375,7 @@ func TestOpusRTPInvalidPayloadStillFails(t *testing.T) {
 			t.Fatal(err)
 		}
 		var pcm bytes.Buffer
-		err = readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1)
+		err = readOpusPCM(ctx, source, &decoder, &pcm, 8000, 1, slog.Default())
 		if err == nil || !strings.Contains(err.Error(), "invalid Opus payload") || pcm.Len() != 0 {
 			t.Fatalf("payload size %d: error=%v, PCM bytes=%d", len(payload), err, pcm.Len())
 		}

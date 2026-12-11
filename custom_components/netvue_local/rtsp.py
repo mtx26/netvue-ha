@@ -17,12 +17,16 @@ def stream_url_from_name(name: str) -> str:
 
 
 def stream_name_for_host(host: str) -> str:
+    """Stream of a camera whose serial number is not known yet."""
     address = validate_host(host)
     return "netvue_" + address.replace(".", "_")
 
 
-def stream_url_for_host(host: str) -> str:
-    return stream_url_from_name(stream_name_for_host(host))
+def stream_name_for_serial(serial: str) -> str | None:
+    """Stream of a camera, named after its serial number; None if it cannot be."""
+    name = "netvue_" + re.sub(r"[^a-z0-9]+", "_", serial.lower()).strip("_")
+    # "_sd" ends the bridge's sub-stream names.
+    return name if 7 < len(name) <= 100 and not name.endswith("_sd") else None
 
 
 def validate_host(value: str) -> str:
