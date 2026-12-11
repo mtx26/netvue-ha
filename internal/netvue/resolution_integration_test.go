@@ -51,7 +51,7 @@ func TestContinuousReaderResolutionChange(t *testing.T) {
 	if err := publisher.PushAudio(audioFrame{payload: audioFrames[0]}, params); err != nil {
 		t.Fatal(err)
 	}
-	if err := publisher.Push(small[0], 0); err != nil {
+	if _, err := publisher.Push(small[0], 0); err != nil {
 		t.Fatal(err)
 	}
 	if publisher.Generation() != 1 {
@@ -112,7 +112,7 @@ func TestContinuousReaderResolutionChange(t *testing.T) {
 				return
 			}
 			timestamp := uint32(frameNumber * 100)
-			if err := publisher.Push(frames[videoIndex%len(frames)], timestamp); err != nil {
+			if _, err := publisher.Push(frames[videoIndex%len(frames)], timestamp); err != nil {
 				producerDone <- err
 				return
 			}

@@ -39,8 +39,6 @@ type DiscoveryMetadata struct {
 	FirmwareVersion string              `json:"firmware_version,omitempty"`
 	Capabilities    *DeviceCapabilities `json:"capabilities,omitempty"`
 	WiFiSSID        string              `json:"wifi_ssid,omitempty"`
-	// WiFiSignalLevel is the advertised integer; its unit is not established.
-	WiFiSignalLevel *int                `json:"wifi_signal_level,omitempty"`
 }
 
 // DiscoveryResult is the safe subset of a camera's discovery response.
@@ -364,16 +362,12 @@ func parseDiscovery(data []byte, source, expected string) (camera, error) {
 				if len(capabilities) > 4 {
 					metadata.WiFiSSID = optionalDiscoveryString(capabilities[4])
 				}
-				if len(capabilities) > 5 {
-					metadata.WiFiSignalLevel = optionalDiscoveryInt(capabilities, 5)
-				}
 			}
 		}
 		if metadata.SerialNumber == "" &&
 			metadata.FirmwareVersion == "" &&
 			metadata.Capabilities == nil &&
-			metadata.WiFiSSID == "" &&
-			metadata.WiFiSignalLevel == nil {
+			metadata.WiFiSSID == "" {
 			metadata = nil
 		}
 		return camera{
@@ -405,17 +399,6 @@ func optionalDiscoveryBool(values []json.RawMessage, index int) *bool {
 		return nil
 	}
 	var value *bool
-	if err := json.Unmarshal(values[index], &value); err != nil {
-		return nil
-	}
-	return value
-}
-
-func optionalDiscoveryInt(values []json.RawMessage, index int) *int {
-	if index >= len(values) {
-		return nil
-	}
-	var value *int
 	if err := json.Unmarshal(values[index], &value); err != nil {
 		return nil
 	}

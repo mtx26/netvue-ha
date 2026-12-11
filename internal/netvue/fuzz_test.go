@@ -1,8 +1,60 @@
 package netvue
 
 import (
+	"context"
+	"encoding/binary"
+	"log/slog"
 	"testing"
+	"time"
+
+	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
+
+// FuzzHandleMedia sends two camera media packets through the LIVE receiver to
+// a publication on a real RTSP server: a panic there would stop every camera.
+// Two packets reach the parameter changes and the wait for an IDR.
+func FuzzHandleMedia(f *testing.F) {
+	video := func(timestamp uint32, accessUnit []byte) []byte {
+		body := make([]byte, mediaHeaderSize+len(accessUnit))
+		body[0] = videoFrameType << 4
+		binary.LittleEndian.PutUint32(body[1:], timestamp)
+		copy(body[mediaHeaderSize:], accessUnit)
+		return body
+	}
+	// Small images: the fuzzer minimizes every new input, at a cost per byte.
+	small := netvuetest.SolidH264(16, 16, 255, 0, 0, 2)
+	resized := netvuetest.SolidH264(32, 16, 0, 0, 255, 2)
+	f.Add(video(0, small[0].Data), video(40, small[1].Data))
+	f.Add(video(0, small[0].Data), video(40, resized[0].Data))
+	f.Add(video(0, resized[1].Data), video(40, resized[0].Data))
+	f.Add(video(0, testIDR), video(0, testPFrame))
+	f.Add(video(0, small[0].Data), []byte{audioFrameType << 4, 0, 0, 0, 0, 0xff, 0xf1})
+	f.Add([]byte{videoFrameType << 4, 0, 0, 0, 0, 0, 0, 1}, []byte{})
+
+	server, err := ListenRTSP("127.0.0.1:0")
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(server.Close)
+	discard := slog.New(slog.DiscardHandler)
+	f.Fuzz(func(t *testing.T, first, second []byte) {
+		publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/fuzz", Log: discard})
+		defer publisher.Close()
+		receiver := liveReceiver{
+			ctx: context.Background(), publisher: publisher, log: discard, channelReady: true,
+			startupTimeout: time.Minute, silenceTimeout: time.Minute,
+		}
+		for _, body := range [][]byte{first, second} {
+			if _, err := receiver.handleMedia(body); err != nil {
+				return
+			}
+		}
+		if width, height := publisher.Resolution(); publisher.PublishedFrames() > 0 &&
+			(width <= 0 || height <= 0 || width > maxH264Width || height > maxH264Height) {
+			t.Fatalf("published a %dx%d stream", width, height)
+		}
+	})
+}
 
 func FuzzParseAudioFrame(f *testing.F) {
 	f.Add([]byte{0x20, 1, 0, 0, 0, 0xaa})

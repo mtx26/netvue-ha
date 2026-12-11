@@ -23,13 +23,13 @@ from .alerts import (
     CONF_ALERT_AI_WAIT, CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
     ALERT_URL_CLIP, CONF_ALERT_PHONES, CONF_ALERT_START, CONF_ALERT_URL, available_phones,
 )
-from .bridge_api import BridgeError, async_discover_cameras, async_get_cameras, async_set_turn
+from .bridge_api import BridgeError, async_discover_cameras, async_get_status, async_set_turn
 from .const import (
-    BRIDGE_TITLE, CONF_HOST, CONF_QUALITY, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN,
-    QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
+    BRIDGE_TITLE, CONF_HOST, CONF_QUALITY, CONF_SERIAL, CONF_STREAM_NAME, CONF_TURN_API_TOKEN,
+    CONF_TURN_KEY_ID, DOMAIN, QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
 )
 from .frigate import TRACKED_OBJECTS
-from .rtsp import validate_host
+from .rtsp import stream_name_for_host, stream_name_for_serial, validate_host
 from .turn import async_get_turn_credentials
 
 TURN_GUIDE_URL = "https://github.com/mtx26/netvue-ha/wiki/acces-distant"
@@ -50,7 +50,7 @@ async def _async_check_bridge(
     if bool(key_id) != bool(api_token):
         return "turn_incomplete"
     try:
-        await async_get_cameras(hass)
+        await async_get_status(hass)
     except BridgeError:
         return "cannot_connect"
     error = None
@@ -69,8 +69,10 @@ async def _async_check_bridge(
 
 
 class NetvueConfigFlow(ConfigFlow, domain=DOMAIN):
-    # Version 1: one entry per camera, before 0.6 (see migration.py).
+    # Version 1: one entry per camera, before 0.6; minor version 1: camera stream
+    # names not stored, before 0.18 (see migration.py).
     VERSION = 2
+    MINOR_VERSION = 2
 
     @classmethod
     @callback
@@ -193,6 +195,8 @@ class CameraSubentryFlow(ConfigSubentryFlow):
     """Add a camera found by the bridge's LAN discovery or typed in, or change one."""
 
     _found: list[str] | None = None
+    # Serial number of each camera the LAN search found, by address.
+    _serials: dict[str, str | None] = {}
 
     def _check(self, user_input: dict[str, Any], subentry_id: str | None = None):
         """Return (name, host, error key)."""
@@ -203,11 +207,25 @@ class CameraSubentryFlow(ConfigSubentryFlow):
             return name, None, "invalid_host"
         if not name:
             return name, host, "invalid_name"
+        serial = self._serials.get(host)
         if any(subentry.data[CONF_HOST] == host
+               or (serial is not None and subentry.data.get(CONF_SERIAL) == serial)
                for other_id, subentry in self._get_entry().subentries.items()
                if other_id != subentry_id):
             return name, host, "already_configured"
         return name, host, None
+
+    def _stream_name(self, host: str) -> str:
+        """Named after the serial number, else after the address until it is known."""
+        used = {camera.data.get(CONF_STREAM_NAME)
+                for camera in self._get_entry().subentries.values()}
+        serial = self._serials.get(host)
+        name = base = (serial and stream_name_for_serial(serial)) or stream_name_for_host(host)
+        suffix = 1
+        while name in used:
+            suffix += 1
+            name = f"{base}_{suffix}"
+        return name
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -216,17 +234,23 @@ class CameraSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             name, host, error = self._check(user_input)
             if not error:
-                return self.async_create_entry(title=name, unique_id=host, data={
-                    CONF_HOST: host, CONF_QUALITY: user_input[CONF_QUALITY]})
+                data = {CONF_HOST: host, CONF_STREAM_NAME: self._stream_name(host),
+                        CONF_QUALITY: user_input[CONF_QUALITY]}
+                if serial := self._serials.get(host):
+                    data[CONF_SERIAL] = serial
+                return self.async_create_entry(title=name, unique_id=host, data=data)
             errors["base"] = error
         if self._found is None:
-            configured = {subentry.data[CONF_HOST]
-                          for subentry in self._get_entry().subentries.values()}
+            cameras = self._get_entry().subentries.values()
+            configured = {subentry.data[CONF_HOST] for subentry in cameras}
+            # A configured camera found at a new address is followed, not added again.
+            known = {subentry.data.get(CONF_SERIAL) for subentry in cameras} - {None}
             try:
-                found = await async_discover_cameras(self.hass)
+                found = self._serials = await async_discover_cameras(self.hass)
             except BridgeError:
-                found, errors["base"] = [], "discovery_failed"
-            self._found = [host for host in found if host not in configured]
+                found, errors["base"] = {}, "discovery_failed"
+            self._found = [host for host, serial in found.items()
+                           if host not in configured and serial not in known]
             if not self._found and not errors:
                 errors["base"] = "no_cameras"
         return self.async_show_form(
@@ -248,11 +272,13 @@ class CameraSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             name, host, error = self._check(user_input, subentry.subentry_id)
             if not error:
-                # The update reloads the entry, which moves or restarts the bridge session.
+                # The update reloads the entry, which moves or restarts the bridge
+                # session; the stream keeps its name. The serial number is learnt
+                # again: the camera at the address may be another one.
+                data = {key: value for key, value in subentry.data.items() if key != CONF_SERIAL}
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=name, unique_id=host,
-                    data={**subentry.data, CONF_HOST: host,
-                          CONF_QUALITY: user_input[CONF_QUALITY]})
+                    data={**data, CONF_HOST: host, CONF_QUALITY: user_input[CONF_QUALITY]})
             errors["base"] = error
         return self.async_show_form(
             step_id="reconfigure", errors=errors,

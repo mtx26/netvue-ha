@@ -1,0 +1,48 @@
+# Weekly updates of the pinned versions, one grouped pull request per ecosystem.
+# Not covered: HA_IMAGE in ci.yml (Dependabot does not read workflow env), the
+# Frigate image of deployment/go-stack.yaml (the docker-compose ecosystem only
+# reads files named *compose*.yml), the FFmpeg tarball and Debian snapshot of
+# the Dockerfile, and the Go toolchain of go.mod.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      docker-images:
+        patterns: ["*"]
+    ignore:
+      # A new Go minor goes with go.mod and the CI toolchain, not alone.
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # Only pytest: homeassistant and the other pins of tests/requirements-*.txt
+  # mirror a Home Assistant release (HA_IMAGE, package_constraints.txt) and
+  # change with it, by hand.
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    allow:
+      - dependency-name: pytest

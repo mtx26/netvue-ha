@@ -40,6 +40,16 @@ type RTSPOutput struct {
 	Backchannel BackchannelFunc
 	// Alias, when set, is a second path serving the same stream.
 	Alias string
+	// Log receives the messages of the session publishing here, so that they
+	// name its camera and stream; nil uses slog.Default().
+	Log *slog.Logger
+}
+
+func (output RTSPOutput) logger() *slog.Logger {
+	if output.Log == nil {
+		return slog.Default()
+	}
+	return output.Log
 }
 
 // ListenRTSP starts an RTSP server on a TCP address.
@@ -70,6 +80,12 @@ func listenRTSPURL(rtspURL string) (*RTSPServer, string, error) {
 
 func (server *RTSPServer) Close() {
 	server.server.Close()
+}
+
+// Wait returns when the server stops: after Close, or by itself at its first
+// error accepting a connection, after which no reader can connect.
+func (server *RTSPServer) Wait() error {
+	return server.server.Wait()
 }
 
 func (server *RTSPServer) publish(output RTSPOutput, desc *description.Session) (*gortsplib.ServerStream, error) {

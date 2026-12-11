@@ -34,6 +34,19 @@ func TestRunCommandSanitizesSessionErrors(t *testing.T) {
 	}
 }
 
+func TestRunCommandLogsTheVersionAtStart(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	runManager := func(context.Context, string, string) error { return nil }
+	code := runCommand(context.Background(), []string{"serve", "--source", "192.0.2.10"}, nil, nil, runManager)
+	if code != 0 || !strings.Contains(logs.String(), `msg="Netvue bridge starting" command=serve version=dev`) {
+		t.Fatalf("exit = %d, log = %q", code, logs.String())
+	}
+}
+
 func TestRunCommandUsesBoundedSessionForTest(t *testing.T) {
 	called := false
 	runTest := func(_ context.Context, source, camera, rtspURL string, duration time.Duration) error {

@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -173,9 +172,10 @@ func inspectH264AccessUnit(
 	return info, nil
 }
 
-func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error {
+// Push publishes an access unit and returns what inspecting it found.
+func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) (h264AccessUnitInfo, error) {
 	if len(accessUnit) == 0 || len(accessUnit) > maxAccessUnitSize {
-		return withReason("access unit size out of range", fmt.Errorf("%w: access unit size out of range", ErrProtocol))
+		return h264AccessUnitInfo{}, withReason("access unit size out of range", fmt.Errorf("%w: access unit size out of range", ErrProtocol))
 	}
 	var annexB h264.AnnexB
 	if err := annexB.Unmarshal(accessUnit); err != nil {
@@ -186,16 +186,16 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 		case errors.Is(err, h264.ErrAnnexBNoNALUs):
 			reason = "Annex B access unit contains no NAL units"
 		}
-		return withReason(reason, fmt.Errorf("%w: parse Annex B access unit: %w", ErrProtocol, err))
+		return h264AccessUnitInfo{}, withReason(reason, fmt.Errorf("%w: parse Annex B access unit: %w", ErrProtocol, err))
 	}
 
 	info, err := inspectH264AccessUnit(annexB, publisher.sps, publisher.pps)
 	if err != nil {
-		return err
+		return info, err
 	}
 	if info.hasPartitionBC && !info.hasPartitionA {
 		// Incomplete data partitions cannot be published or update stream parameters.
-		return nil
+		return info, nil
 	}
 	if !bytes.Equal(publisher.sps, info.sps) {
 		publisher.sps = append(publisher.sps[:0], info.sps...)
@@ -205,34 +205,34 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 	}
 	if info.parametersChanged && publisher.started {
 		// Resume at an IDR so decoders can consume the new parameter sets.
-		slog.Info("Netvue RTSP H.264 parameters changed", "action", "waiting for IDR")
+		publisher.output.logger().Info("Netvue RTSP H.264 parameters changed", "action", "waiting for IDR")
 		publisher.waitingIDR = true
 	}
 	if !info.hasVCL {
-		return nil
+		return info, nil
 	}
 	elapsedRTP := publisher.clock.update(timestamp)
 	if !publisher.started {
 		if !info.hasIDR {
-			return nil
+			return info, nil
 		}
 		// A first description without the selected audio would be replaced,
 		// dropping go2rtc and Frigate, as soon as the audio arrives.
 		if publisher.audioTrack == nil && time.Now().Before(publisher.audioDeadline) {
-			return nil
+			return info, nil
 		}
 		if len(publisher.sps) == 0 || len(publisher.pps) == 0 {
-			return withReason("IDR arrived before SPS/PPS", fmt.Errorf("%w: IDR arrived before SPS/PPS", ErrVideoNotReady))
+			return info, withReason("IDR arrived before SPS/PPS", fmt.Errorf("%w: IDR arrived before SPS/PPS", ErrVideoNotReady))
 		}
 		if err := publisher.start(); err != nil {
-			return atStage("RTSP publication", err)
+			return info, atStage("RTSP publication", err)
 		}
 		publisher.videoRTPStart = publisher.rtpBase + elapsedRTP
 		publisher.videoElapsedMSStart = publisher.clock.elapsedMS
 		publisher.hasAudioTimestamp = false
 	}
 	if publisher.waitingIDR && !info.hasIDR {
-		return nil
+		return info, nil
 	}
 	if info.hasIDR {
 		annexB = prependParameters(annexB, publisher.sps, publisher.pps)
@@ -248,18 +248,18 @@ func (publisher *videoPublisher) Push(accessUnit []byte, timestamp uint32) error
 
 	packets, err := publisher.encoder.Encode(annexB)
 	if err != nil {
-		return fmt.Errorf("packetize H.264 access unit: %w", err)
+		return info, fmt.Errorf("packetize H.264 access unit: %w", err)
 	}
 	rtpTimestamp := publisher.rtpBase + elapsedRTP
 	for _, packet := range packets {
 		packet.Timestamp = rtpTimestamp
 		if err := publisher.stream.WritePacketRTP(publisher.media, packet); err != nil {
-			return atStage("RTSP publication", fmt.Errorf("write RTSP RTP packet: %w", err))
+			return info, atStage("RTSP publication", fmt.Errorf("write RTSP RTP packet: %w", err))
 		}
 	}
 	publisher.published++
 	publisher.generationPublished++
-	return nil
+	return info, nil
 }
 
 // ExpectAudio delays the publication, up to firstAudioWait, until the first
@@ -269,14 +269,17 @@ func (publisher *videoPublisher) ExpectAudio() {
 }
 
 func (publisher *videoPublisher) PushAudio(frame audioFrame, parameters *audioParameters) error {
-	candidate, err := newAudioTrack(frame, parameters)
+	candidate, aac, err := newAudioTrack(frame, parameters)
 	if err != nil {
 		return atStage("audio", err)
 	}
-	if !publisher.audioTrack.matches(candidate) {
-		publisher.audioTrack = candidate
+	if !publisher.audioTrack.matches(&candidate) {
+		if err := candidate.setFormat(); err != nil {
+			return atStage("audio", err)
+		}
+		publisher.audioTrack = &candidate
 		if publisher.started {
-			slog.Info("Netvue RTSP publication restarting", "reason", "audio format changed")
+			publisher.output.logger().Info("Netvue RTSP publication restarting", "reason", "audio format changed")
 			publisher.stop()
 		}
 		return nil
@@ -285,7 +288,7 @@ func (publisher *videoPublisher) PushAudio(frame audioFrame, parameters *audioPa
 		return nil
 	}
 
-	packets, err := publisher.audioTrack.encode(frame, publisher.audioAACEncoder, publisher.audioLPCMEncoder)
+	packets, err := publisher.audioTrack.encode(frame, aac, publisher.audioAACEncoder, publisher.audioLPCMEncoder)
 	if err != nil {
 		return atStage("audio", err)
 	}

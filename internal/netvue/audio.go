@@ -37,10 +37,11 @@ type audioParameters struct {
 }
 
 type audioTrack struct {
-	format     format.Format
+	format     format.Format                  // built by setFormat
+	config     mpeg4audio.AudioSpecificConfig // AAC only
 	sampleRate int
 	channels   int
-	sampleSize int
+	sampleSize int // PCM only
 	pcm        bool
 }
 
@@ -117,30 +118,22 @@ func parseAudioParameters(unit map[string]json.RawMessage) (*audioParameters, er
 	return nil, nil
 }
 
-func newAudioTrack(frame audioFrame, parameters *audioParameters) (*audioTrack, error) {
+// newAudioTrack describes the track of a frame and returns the frame's AAC
+// access units, none for PCM.
+func newAudioTrack(frame audioFrame, parameters *audioParameters) (audioTrack, mpeg4audio.ADTSPackets, error) {
 	if len(frame.payload) == 0 || len(frame.payload) > audioMaxSize {
-		return nil, withReason("audio frame size out of range", fmt.Errorf("%w: audio frame size out of range", ErrAudioFrame))
+		return audioTrack{}, nil, withReason("audio frame size out of range", fmt.Errorf("%w: audio frame size out of range", ErrAudioFrame))
 	}
 	if frame.pcm {
 		if parameters == nil {
-			return nil, withReason("missing PCM channel parameters", fmt.Errorf("%w: PCM requires audio channel parameters", ErrAudioFrame))
+			return audioTrack{}, nil, withReason("missing PCM channel parameters", fmt.Errorf("%w: PCM requires audio channel parameters", ErrAudioFrame))
 		}
-		trackFormat := &format.LPCM{
-			PayloadTyp:   96,
-			BitDepth:     16,
-			SampleRate:   parameters.sampleRate,
-			ChannelCount: parameters.channels,
-		}
-		if _, err := trackFormat.CreateEncoder(); err != nil {
-			return nil, fmt.Errorf("%w: create LPCM RTP encoder: %w", ErrAudioFrame, err)
-		}
-		return &audioTrack{
-			format:     trackFormat,
+		return audioTrack{
 			sampleRate: parameters.sampleRate,
 			channels:   parameters.channels,
 			sampleSize: 16,
 			pcm:        true,
-		}, nil
+		}, nil, nil
 	}
 
 	var packets mpeg4audio.ADTSPackets
@@ -148,61 +141,73 @@ func newAudioTrack(frame audioFrame, parameters *audioParameters) (*audioTrack, 
 		if err == nil {
 			err = errors.New("AAC frame has no access units")
 		}
-		return nil, withReason("invalid AAC/ADTS frame", fmt.Errorf("%w: parse AAC/ADTS frame: %w", ErrAudioFrame, err))
+		return audioTrack{}, nil, withReason("invalid AAC/ADTS frame", fmt.Errorf("%w: parse AAC/ADTS frame: %w", ErrAudioFrame, err))
 	}
 	first := packets[0]
 	if first.SampleRate < 8000 || first.SampleRate > 48000 ||
 		first.ChannelCount < 1 || first.ChannelCount > 2 {
-		return nil, withReason("AAC sample format out of range", fmt.Errorf("%w: AAC sample format out of range", ErrAudioFrame))
+		return audioTrack{}, nil, withReason("AAC sample format out of range", fmt.Errorf("%w: AAC sample format out of range", ErrAudioFrame))
 	}
 	if parameters != nil &&
 		(first.SampleRate != parameters.sampleRate || first.ChannelCount != parameters.channels) {
-		return nil, withReason("AAC format does not match selected channel", fmt.Errorf("%w: AAC format does not match selected channel", ErrAudioFrame))
+		return audioTrack{}, nil, withReason("AAC format does not match selected channel", fmt.Errorf("%w: AAC format does not match selected channel", ErrAudioFrame))
 	}
 	for _, packet := range packets[1:] {
 		if packet.Type != first.Type || packet.SampleRate != first.SampleRate ||
 			packet.ChannelConfig != first.ChannelConfig {
-			return nil, withReason("AAC format changes within frame", fmt.Errorf("%w: AAC format changes within frame", ErrAudioFrame))
+			return audioTrack{}, nil, withReason("AAC format changes within frame", fmt.Errorf("%w: AAC format changes within frame", ErrAudioFrame))
 		}
 	}
-	config := &mpeg4audio.AudioSpecificConfig{
-		Type:          first.Type,
-		SampleRate:    first.SampleRate,
-		ChannelConfig: first.ChannelConfig,
+	return audioTrack{
+		config: mpeg4audio.AudioSpecificConfig{
+			Type:          first.Type,
+			SampleRate:    first.SampleRate,
+			ChannelConfig: first.ChannelConfig,
+		},
+		sampleRate: first.SampleRate,
+		channels:   first.ChannelCount,
+	}, packets, nil
+}
+
+// setFormat builds the RTP format of a new track and checks its encoder.
+func (track *audioTrack) setFormat() error {
+	if track.pcm {
+		trackFormat := &format.LPCM{
+			PayloadTyp:   96,
+			BitDepth:     16,
+			SampleRate:   track.sampleRate,
+			ChannelCount: track.channels,
+		}
+		if _, err := trackFormat.CreateEncoder(); err != nil {
+			return fmt.Errorf("%w: create LPCM RTP encoder: %w", ErrAudioFrame, err)
+		}
+		track.format = trackFormat
+		return nil
 	}
+	config := track.config
 	trackFormat := &format.MPEG4Audio{
 		PayloadTyp:       97,
-		Config:           config,
+		Config:           &config,
 		SizeLength:       13,
 		IndexLength:      3,
 		IndexDeltaLength: 3,
 	}
 	if _, err := trackFormat.CreateEncoder(); err != nil {
-		return nil, fmt.Errorf("%w: create AAC RTP encoder: %w", ErrAudioFrame, err)
+		return fmt.Errorf("%w: create AAC RTP encoder: %w", ErrAudioFrame, err)
 	}
-	return &audioTrack{
-		format:     trackFormat,
-		sampleRate: first.SampleRate,
-		channels:   first.ChannelCount,
-		pcm:        false,
-	}, nil
+	track.format = trackFormat
+	return nil
 }
 
 func (track *audioTrack) matches(other *audioTrack) bool {
-	if track == nil || other == nil || track.pcm != other.pcm ||
-		track.sampleRate != other.sampleRate || track.channels != other.channels {
-		return false
-	}
-	if track.pcm {
-		return track.sampleSize == other.sampleSize
-	}
-	current := track.format.(*format.MPEG4Audio)
-	next := other.format.(*format.MPEG4Audio)
-	return *current.Config == *next.Config
+	return track != nil && track.pcm == other.pcm && track.sampleRate == other.sampleRate &&
+		track.channels == other.channels && track.sampleSize == other.sampleSize && track.config == other.config
 }
 
+// encode packetizes frame, whose AAC access units are aac.
 func (track *audioTrack) encode(
 	frame audioFrame,
+	aac mpeg4audio.ADTSPackets,
 	aacEncoder *rtpmpeg4audio.Encoder,
 	lpcmEncoder *rtplpcm.Encoder,
 ) ([]timedAudioPacket, error) {
@@ -229,15 +234,8 @@ func (track *audioTrack) encode(
 		return result, nil
 	}
 
-	var packets mpeg4audio.ADTSPackets
-	if err := packets.Unmarshal(frame.payload); err != nil || len(packets) == 0 {
-		if err == nil {
-			err = errors.New("AAC frame has no access units")
-		}
-		return nil, withReason("invalid AAC/ADTS frame", fmt.Errorf("%w: parse AAC/ADTS frame: %w", ErrAudioFrame, err))
-	}
-	result := make([]timedAudioPacket, 0, len(packets))
-	for index, packet := range packets {
+	result := make([]timedAudioPacket, 0, len(aac))
+	for index, packet := range aac {
 		rtpPackets, err := aacEncoder.Encode([][]byte{packet.AU})
 		if err != nil {
 			return nil, fmt.Errorf("packetize AAC access unit: %w", err)

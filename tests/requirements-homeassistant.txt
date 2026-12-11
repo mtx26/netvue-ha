@@ -7,4 +7,6 @@ av==19.0.0
 numpy==2.3.2
 # Required by HA's mqtt component, which the Frigate alerts import.
 paho-mqtt==2.1.0
+# Required by HA's ffmpeg component, which the camera thumbnails use.
+ha-ffmpeg==3.2.2
 pytest==9.2.0

@@ -2,7 +2,7 @@
 
 Home Assistant's go2rtc serves live WebRTC from ``stream_source`` and relays the
 browser microphone to the bridge's RTSP backchannel; the entity only adds the
-bridge TURN servers.
+bridge TURN servers. Thumbnails come from the 360p sub-stream while it runs.
 """
 
 from io import BytesIO
@@ -13,13 +13,14 @@ from homeassistant.components.camera import (
     Camera, CameraEntityCapabilities, CameraEntityFeature, WebRTCClientConfiguration,
     async_get_stream_image,
 )
+from homeassistant.components.ffmpeg import async_get_image as async_get_ffmpeg_image
 from homeassistant.components.stream import CONF_RTSP_TRANSPORT
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import NetvueCoordinator, NetvueEntity
-from .rtsp import stream_url_for_host
+from .rtsp import stream_url_from_name
 
 PARALLEL_UPDATES = 0
 _BADGE_SIZE = 80
@@ -75,13 +76,23 @@ class NetvueCamera(NetvueEntity, Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        # HA Stream caches its last image and otherwise stretches it to the request size.
-        image = await async_get_stream_image(
-            self, wait_for_next_keyframe=width is None and height is None
-        )
+        session = self.data.session if self.data is not None else None
+        image = None
+        if (width or height) and session is not None and session.sub_stream == "connected":
+            # A thumbnail, which Home Assistant then scales down: the sub-stream is
+            # enough, and cheaper to decode. The bridge serves RTSP over TCP only.
+            # FFmpeg gives no image if the sub-stream dropped since the last poll.
+            image = await async_get_ffmpeg_image(
+                self.hass, "-rtsp_transport tcp -i "
+                + stream_url_from_name(f"{self.camera.stream_name}_sd")) or None
+        if image is None:
+            # The main stream, through Home Assistant's go2rtc, else HA Stream.
+            image = await async_get_stream_image(
+                self, wait_for_next_keyframe=width is None and height is None
+            )
         if image is not None and width == height == _BADGE_SIZE:
             return await self.hass.async_add_executor_job(_badge_image, image)
         return image
 
     async def stream_source(self) -> str:
-        return stream_url_for_host(self.host)
+        return stream_url_from_name(self.camera.stream_name)

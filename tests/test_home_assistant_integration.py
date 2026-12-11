@@ -17,9 +17,9 @@ from custom_components.netvue_local.binary_sensor import NetvueCameraUnavailable
 from custom_components.netvue_local import button as button_platform
 from custom_components.netvue_local.button import NetvueRestartButton
 from custom_components.netvue_local.camera import NetvueCamera
-from custom_components.netvue_local.coordinator import CameraData
+from custom_components.netvue_local.coordinator import CameraData, CameraSettings
 from custom_components.netvue_local.rtsp import (
-    async_probe_stream, stream_url_for_host, stream_url_from_name, validate_host,
+    async_probe_stream, stream_name_for_host, stream_url_from_name, validate_host,
     validate_stream_url,
 )
 from custom_components.netvue_local.sensor import (
@@ -49,8 +49,7 @@ class ConfigurationTests(unittest.TestCase):
             validate_host("8.8.8.8")
 
     def test_stream_names(self):
-        self.assertEqual(stream_url_for_host("192.168.10.2"),
-                         "rtsp://127.0.0.1:8554/netvue_192_168_10_2")
+        self.assertEqual(stream_name_for_host("192.168.10.2"), "netvue_192_168_10_2")
         self.assertEqual(stream_url_from_name("netvue2"), "rtsp://127.0.0.1:8554/netvue2")
         self.assertEqual(stream_url_from_name("camera_2-test"), "rtsp://127.0.0.1:8554/camera_2-test")
         for name in ("", "a/b", "../a", "foo?x", "foo#bar", "foo bar", "foo%20", "é", "x\n"):
@@ -186,11 +185,15 @@ class RTSPTests(unittest.IsolatedAsyncioTestCase):
 def _coordinator(data: CameraData | None = None, **attributes) -> SimpleNamespace:
     """One camera "cam" at 192.168.10.2, its data as the bridge coordinator holds it."""
     return SimpleNamespace(
-        cameras={"cam": "192.168.10.2"}, data={"cam": data} if data else {},
+        cameras={"cam": CameraSettings("Test", "192.168.10.2", "hd", "netvue_192_168_10_2")},
+        data={"cam": data} if data else {},
         last_update_success=True, turn=None, device_info=lambda _id: None, **attributes)
 
 
 STREAM_URL = "rtsp://127.0.0.1:8554/netvue_192_168_10_2"
+# Diagnostic of an A=11 answer to the LIVE request (internal/netvue).
+LIVE_REFUSED = "Camera reported an error [LIVE response]"
+SESSION_LIMIT = "camera session limit reached (SESSIONS_LIMIT_EXCESS)"
 
 
 class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
@@ -199,8 +202,8 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         response = unittest.mock.MagicMock()
         response.status = 200
         response.json = unittest.mock.AsyncMock(return_value={
-            "cameras": [{"host": "192.168.10.2"}, {"host": "10.0.0.2"},
-                        {"host": "192.168.10.2"}],
+            "cameras": [{"host": "192.168.10.2", "metadata": {"serial_number": "SN-1"}},
+                        {"host": "10.0.0.2"}, {"host": "192.168.10.2"}],
         })
         context = unittest.mock.MagicMock()
         context.__aenter__ = unittest.mock.AsyncMock(return_value=response)
@@ -209,11 +212,12 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         session = SimpleNamespace(request=unittest.mock.Mock(return_value=context))
         with patch("custom_components.netvue_local.bridge_api.async_get_clientsession",
                    return_value=session):
-            self.assertEqual(await async_discover_cameras(hass), ["192.168.10.2", "10.0.0.2"])
+            self.assertEqual(await async_discover_cameras(hass),
+                             {"192.168.10.2": "SN-1", "10.0.0.2": None})
             session.request.assert_called_once_with(
                 "POST", "http://127.0.0.1:8765/api/v1/discovery")
             response.json.return_value = {"cameras": []}
-            self.assertEqual(await async_discover_cameras(hass), [])
+            self.assertEqual(await async_discover_cameras(hass), {})
             for payload in ({}, {"cameras": None}, {"cameras": [{}]},
                             {"cameras": [{"host": "8.8.8.8"}]},
                             {"cameras": [{"host": 42}]}):
@@ -314,6 +318,44 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OSError):
                 await camera.async_camera_image(width=80, height=80)
 
+    async def test_thumbnails_use_the_sub_stream_while_it_runs(self):
+        coordinator = _coordinator()
+        camera = NetvueCamera(coordinator, "cam")
+        camera.hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+        buf = BytesIO()
+        Image.new("RGB", (640, 360), "white").save(buf, format="JPEG")
+        source = buf.getvalue()
+        sub_stream = f"-rtsp_transport tcp -i {STREAM_URL}_sd"
+        cases = [
+            ("connected", "hd", (80, 80), sub_stream),
+            ("connected", "hd", (640, 360), sub_stream),
+            ("connected", "hd", (1280, 720), sub_stream),
+            ("connected", "hd", (None, None), None),
+            # Not running, or not there: the main stream.
+            ("connecting", "hd", (640, 360), None),
+            ("unavailable", "hd", (640, 360), None),
+            (None, "hd", (640, 360), None),
+            # SD alone: the main stream is the 360p one.
+            (None, "sd", (640, 360), None),
+        ]
+        for state, quality, (width, height), expected in cases:
+            with self.subTest(state=state, quality=quality, width=width):
+                coordinator.data = {"cam": CameraData(SessionStatus(
+                    "supervising", None, sub_stream=state, quality=quality), True)}
+                with (
+                    patch("custom_components.netvue_local.camera.async_get_ffmpeg_image",
+                          new=unittest.mock.AsyncMock(return_value=source)) as get_sub,
+                    patch("custom_components.netvue_local.camera.async_get_stream_image",
+                          new=unittest.mock.AsyncMock(return_value=source)) as get_main,
+                ):
+                    self.assertIsNotNone(await camera.async_camera_image(width, height))
+                if expected is None:
+                    get_sub.assert_not_awaited()
+                    get_main.assert_awaited_once()
+                else:
+                    get_sub.assert_awaited_once_with(camera.hass, expected)
+                    get_main.assert_not_awaited()
+
     async def test_camera_offers_two_way_audio_over_webrtc_only(self):
         camera = NetvueCamera(
             _coordinator(CameraData(SessionStatus("supervising", None), True)), "cam")
@@ -410,7 +452,7 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensor.extra_state_attributes, {"error": "Camera authentication rejected"})
         self.assertTrue(button.available)
         await button.async_press()
-        start.assert_awaited_once_with(button.hass, "192.168.10.2")
+        start.assert_awaited_once_with(button.hass, "192.168.10.2", "netvue_192_168_10_2")
         coordinator.async_request_refresh.assert_awaited_once()
 
         coordinator.data = {"cam": CameraData(SessionStatus("supervising", None), True)}
@@ -435,8 +477,12 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensor.extra_state_attributes, {})
 
         start.side_effect = BridgeError("Bridge returned HTTP 503")
-        with self.assertRaisesRegex(HomeAssistantError, "HTTP 503"):
+        # Checked on the error itself: its text needs a running Home Assistant.
+        with self.assertRaises(HomeAssistantError) as raised:
             await button.async_press()
+        self.assertEqual((raised.exception.translation_key,
+                          raised.exception.translation_placeholders),
+                         ("restart_failed", {"error": "Bridge returned HTTP 503"}))
 
     async def test_unavailable_alert_and_actionable_diagnostic(self):
         coordinator = _coordinator(CameraData(SessionStatus("supervising", None), True))
@@ -474,6 +520,10 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(resolution.available)
         self.assertEqual(resolution.native_value, "1920×1080")
 
+        def refused(state, last_error):
+            health = CameraHealth(state, None, 1, 0.0, last_error)
+            return CameraData(SessionStatus("supervising", None, health=health), False)
+
         cases = [
             (CameraData(None, False, "Cannot reach the local bridge manager"),
              "bridge_unavailable"),
@@ -489,6 +539,16 @@ class HomeAssistantApiTests(unittest.IsolatedAsyncioTestCase):
                         False), "video_interrupted"),
             (CameraData(SessionStatus("failed", "Unexpected camera session error"), False),
              "session_failed"),
+            # A=11, from a bridge that stopped on it.
+            (CameraData(SessionStatus("failed", f"{LIVE_REFUSED}: {SESSION_LIMIT}"), False),
+             "camera_refused"),
+            # A=11 retried like a disconnection.
+            (refused("reconnecting", f"{LIVE_REFUSED}: unrecognized camera error code"),
+             "camera_refused"),
+            (refused("unavailable", f"{LIVE_REFUSED}: {SESSION_LIMIT}"), "camera_refused"),
+            (refused("reconnecting", "Connection error [camera connection]"), "reconnecting"),
+            # The last error stays after a recovery.
+            (refused("recovered", f"{LIVE_REFUSED}: {SESSION_LIMIT}"), "recovered"),
             (CameraData(SessionStatus("stopped", None), False), "session_stopped"),
             (CameraData(None, False), "session_unknown"),
         ]

@@ -99,6 +99,11 @@ if has go; then
   [ "$mode" = full ] && step "fuzz 10000x per target" bash scripts/ci/fuzz.sh 10000x
 fi
 
+if has go || has ha; then
+  # Against what gets pushed: the merge base with origin/main, or with --base.
+  step "bridge revision" bash scripts/ci/bridge_revision.sh "$(git merge-base "${base:-origin/main}" HEAD 2>/dev/null)"
+fi
+
 if has ha || has deploy; then
   if py=$(ha_python); then
     if has ha; then

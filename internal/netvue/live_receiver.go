@@ -3,13 +3,12 @@ package netvue
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"time"
-
-	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
 
 // After about 12 s of congestion the camera sends only IDRs, about one per
@@ -30,6 +29,7 @@ type liveReceiver struct {
 	conn            net.Conn
 	writer          *sessionWriter
 	publisher       livePublisher
+	log             *slog.Logger
 	startupTimeout  time.Duration
 	silenceTimeout  time.Duration
 	live            *LiveTalkback
@@ -125,11 +125,12 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 		if receiver.live != nil && actionOK && action == 5 {
 			if result, ok := unitInt(unit, "C"); !ok || result != 0 {
 				receiver.talkDisabled = true
-				receiver.live.detachWithError(
-					talkFailure("audio direction rejected or invalid", ErrTalkback),
-				)
+				receiver.live.detach()
 				receiver.liveAttached = false
 			}
+		}
+		if actionOK && action == 11 && !receiver.channelReady {
+			return atStage("LIVE response", cameraError(unit))
 		}
 		if !actionOK || action != 3 {
 			continue
@@ -205,6 +206,24 @@ func (receiver *liveReceiver) handleCommand(body []byte) error {
 		receiver.channelReady = true
 	}
 	return nil
+}
+
+// Reasons of the A=11 codes, sent as P=[code] (APK ENvCameraCMDError).
+var cameraErrorReasons = []string{
+	"unknown camera error (UNKNOWN)",
+	"camera token invalid (TOKEN_INVALID)",
+	"playback file not found (PLAYBACK_FILE_NOT_FOUND)",
+	"camera codec error (CODEC_ERROR)",
+	"camera session limit reached (SESSIONS_LIMIT_EXCESS)",
+}
+
+func cameraError(unit map[string]json.RawMessage) error {
+	var params []int64
+	if json.Unmarshal(unit["P"], &params) == nil && len(params) > 0 &&
+		params[0] >= 0 && params[0] < int64(len(cameraErrorReasons)) {
+		return withReason(cameraErrorReasons[params[0]], fmt.Errorf("%w: code %d", ErrCameraError, params[0]))
+	}
+	return withReason("unrecognized camera error code", ErrCameraError)
 }
 
 func (receiver *liveReceiver) handleMedia(body []byte) (bool, error) {
@@ -287,7 +306,9 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 	receiver.lastAccessUnit = frame.accessUnit
 	beforeGeneration := receiver.publisher.Generation()
 	before := receiver.publisher.CurrentPublicationFrames()
-	if err := receiver.publisher.Push(frame.accessUnit, frame.timestamp); err != nil {
+	beforePublished := receiver.publisher.PublishedFrames()
+	info, err := receiver.publisher.Push(frame.accessUnit, frame.timestamp)
+	if err != nil {
 		if contextError(receiver.ctx) != nil {
 			return false, nil
 		}
@@ -303,8 +324,13 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 		return false, atStage("H.264", err)
 	}
 
+	if beforePublished == 0 && receiver.publisher.PublishedFrames() > 0 {
+		// The supervisor logs only failures: this shows a working connection.
+		width, height := receiver.publisher.Resolution()
+		receiver.log.Info("Netvue camera stream published", "width", width, "height", height)
+	}
 	now = time.Now()
-	if err := receiver.restoreDeltaFrames(frame, now); err != nil {
+	if err := receiver.restoreDeltaFrames(info, now); err != nil {
 		return false, err
 	}
 	receiver.lastVideo = now
@@ -360,13 +386,8 @@ func (receiver *liveReceiver) handleVideo(frame videoFrame) (bool, error) {
 // keyframes only; it then resumes normal video within a second (phase 72).
 // Repeated failure ends the session, so the supervisor reconnects.
 // No Q5 follows: P=[1] would end an active talkback.
-func (receiver *liveReceiver) restoreDeltaFrames(frame videoFrame, now time.Time) error {
-	var accessUnit h264.AnnexB
-	if accessUnit.Unmarshal(frame.accessUnit) != nil {
-		return nil
-	}
-	info, err := inspectH264AccessUnit(accessUnit, nil, nil)
-	if err != nil || !info.hasVCL {
+func (receiver *liveReceiver) restoreDeltaFrames(info h264AccessUnitInfo, now time.Time) error {
+	if !info.hasVCL {
 		return nil
 	}
 	if !info.hasIDR {
@@ -386,7 +407,7 @@ func (receiver *liveReceiver) restoreDeltaFrames(frame videoFrame, now time.Time
 			fmt.Errorf("%w: no P frame after LIVE re-selection", ErrStreamInterrupted),
 		))
 	}
-	slog.Warn("Netvue camera sends keyframes only; repeating LIVE request",
+	receiver.log.Warn("Netvue camera sends keyframes only; repeating LIVE request",
 		"attempt", receiver.reselections+1)
 	if err := sendLiveRequestChannels(receiver.ctx, receiver.writer, receiver.audioRequested, receiver.quality); err != nil {
 		if contextError(receiver.ctx) != nil {
@@ -409,7 +430,7 @@ func (receiver *liveReceiver) startTalkbackIfReady() {
 
 func (receiver *liveReceiver) disableAudio(err error) {
 	if !receiver.audioDisabled {
-		slog.Warn(
+		receiver.log.Warn(
 			"Netvue audio disabled; video will continue",
 			"diagnostic", SessionDiagnostic(atStage("audio", err)),
 		)

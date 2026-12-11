@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"time"
 )
@@ -27,6 +28,7 @@ const (
 var (
 	ErrStreamInterrupted      = errors.New("Netvue video stream interrupted")
 	ErrLiveResponseVersion    = errors.New("unsupported LIVE response version")
+	ErrCameraError            = errors.New("Netvue camera reported an error")
 	errSessionDurationElapsed = errors.New("Netvue session duration elapsed")
 )
 
@@ -114,7 +116,9 @@ func runSessionWithCachedCamera(
 	}
 	publisher := newVideoPublisher(output)
 	defer publisher.Close()
-	return receiveLiveObserved(sessionCtx, conn, publisher, videoStartupTimeout, videoSilenceTimeout, requestAudio, live, observe, quality)
+	return receiveLiveObserved(
+		sessionCtx, conn, publisher, output.logger(), videoStartupTimeout, videoSilenceTimeout, requestAudio, live, observe, quality,
+	)
 }
 
 func connectCamera(
@@ -232,7 +236,7 @@ func sendSessionCommand(ctx context.Context, conn net.Conn, packet []byte, opera
 }
 
 type livePublisher interface {
-	Push([]byte, uint32) error
+	Push([]byte, uint32) (h264AccessUnitInfo, error)
 	PublishedFrames() uint64
 	CurrentPublicationFrames() uint64
 	Generation() uint64
@@ -248,6 +252,7 @@ func receiveLiveObserved(
 	ctx context.Context,
 	conn net.Conn,
 	publisher livePublisher,
+	log *slog.Logger,
 	startupTimeout, silenceTimeout time.Duration,
 	requestAudio bool,
 	live *LiveTalkback,
@@ -270,6 +275,7 @@ func receiveLiveObserved(
 		conn:           conn,
 		writer:         writer,
 		publisher:      publisher,
+		log:            log,
 		startupTimeout: startupTimeout,
 		silenceTimeout: silenceTimeout,
 		live:           live,

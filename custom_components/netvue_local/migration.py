@@ -1,5 +1,5 @@
-"""One-shot merge of the per-camera entries of versions before 0.6, and removal
-of retired entities.
+"""One-shot merge of the per-camera entries of versions before 0.6, stream names
+stored from 0.18, and removal of retired entities.
 
 Each old entry becomes a camera subentry of a single bridge entry, under the
 old entry id: unique ids, devices, entity ids and history are kept. The first
@@ -21,10 +21,11 @@ from homeassistant.helpers.storage import Store
 
 from .bridge_api import BridgeError, async_request
 from .const import (
-    BRIDGE_TITLE, CONF_HOST, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, SUBENTRY_CAMERA,
+    BRIDGE_TITLE, CONF_HOST, CONF_STREAM_NAME, CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN,
+    SUBENTRY_CAMERA,
 )
 from .frigate import CONF_FRIGATE_OFFERED
-from .rtsp import validate_host
+from .rtsp import stream_name_for_host, validate_host
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,9 +53,11 @@ async def async_merge_camera_entries(hass: HomeAssistant) -> None:
         turn = {key: saved[key] for key in turn}
     elif await _async_bridge_turn_enabled(hass, saved.get("turn_enabled", False)):
         _LOGGER.warning("The TURN key could not be migrated; enter it in the Netvue Bridge entry")
+        # Persistent: nothing creates it again after a Home Assistant restart.
         ir.async_create_issue(
-            hass, DOMAIN, ISSUE_TURN_NOT_MIGRATED, is_fixable=False,
-            severity=ir.IssueSeverity.WARNING, translation_key=ISSUE_TURN_NOT_MIGRATED)
+            hass, DOMAIN, ISSUE_TURN_NOT_MIGRATED, config_entry_id=bridge.entry_id,
+            is_fixable=False, is_persistent=True, severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_TURN_NOT_MIGRATED)
     cameras = {}
     for entry in old:
         try:
@@ -102,6 +105,28 @@ async def async_merge_camera_entries(hass: HomeAssistant) -> None:
     for entry in old[1:]:
         await hass.config_entries.async_remove(entry.entry_id)
     await store.async_remove()
+
+
+@callback
+def async_store_stream_names(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Minor version 2: each camera keeps the stream Frigate reads when its address
+    changes, named after the address Frigate read ("frigate_host", then dropped).
+    While Frigate had not followed an address change, the coordinator restarts
+    the bridge session under that name, unless it is named after another
+    camera's address: that camera keeps it, and this one takes its own."""
+    cameras = list(entry.subentries.values())
+    taken = {stream_name_for_host(camera.data[CONF_HOST]) for camera in cameras}
+    for camera in cameras:
+        name = stream_name_for_host(camera.data[CONF_HOST])
+        if (frigate_host := camera.data.get("frigate_host")) is not None:
+            read = stream_name_for_host(frigate_host)
+            if read not in taken:
+                name = read
+                taken.add(read)
+        data = {key: value for key, value in camera.data.items() if key != "frigate_host"}
+        hass.config_entries.async_update_subentry(
+            entry, camera, data={**data, CONF_STREAM_NAME: name})
+    hass.config_entries.async_update_entry(entry, minor_version=2)
 
 
 @callback

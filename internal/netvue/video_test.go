@@ -2,10 +2,14 @@ package netvue
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
 
 func TestPublisherRejectsConflictingParameterSetsWithoutChangingState(t *testing.T) {
@@ -21,7 +25,7 @@ func TestPublisherRejectsConflictingParameterSetsWithoutChangingState(t *testing
 		0, 0, 0, 1, 0x68, 0xd0,
 		0, 0, 0, 1, 0x68, 0xe0,
 	}
-	err := publisher.Push(accessUnit, 1)
+	_, err := publisher.Push(accessUnit, 1)
 	if !errors.Is(err, ErrProtocol) {
 		t.Fatalf("Push() error = %v, want ErrProtocol", err)
 	}
@@ -47,7 +51,7 @@ func TestPublisherTracksRepeatedParameterAndResolutionChanges(t *testing.T) {
 		accessUnit := append([]byte{0, 0, 0, 1}, test.sps...)
 		accessUnit = append(accessUnit, 0, 0, 0, 1)
 		accessUnit = append(accessUnit, test.pps...)
-		if err := publisher.Push(accessUnit, uint32(index*33)); err != nil {
+		if _, err := publisher.Push(accessUnit, uint32(index*33)); err != nil {
 			t.Fatalf("Push() with %dx%d SPS/PPS: %v", test.width, test.height, err)
 		}
 		width, height := publisher.Resolution()
@@ -193,7 +197,7 @@ func TestPublisherRejectsMalformedAnnexB(t *testing.T) {
 		{[]byte{1, 2, 3}, "Invalid H.264 data [H.264]: missing Annex B initial delimiter"},
 		{[]byte{0, 0, 1}, "Invalid H.264 data [H.264]: Annex B access unit contains no NAL units"},
 	} {
-		err := publisher.Push(test.accessUnit, 1)
+		_, err := publisher.Push(test.accessUnit, 1)
 		if err == nil {
 			t.Fatal("malformed Annex B accepted")
 		}
@@ -233,7 +237,7 @@ func TestPublisherRequiresPartitionAForPartitionBC(t *testing.T) {
 			for _, naluType := range test.naluTypes {
 				accessUnit = append(accessUnit, 0, 0, 0, 1, byte(naluType), 0x80)
 			}
-			if err := publisher.Push(accessUnit, 100); err != nil {
+			if _, err := publisher.Push(accessUnit, 100); err != nil {
 				t.Fatalf("Push() failed: %v", err)
 			}
 			if publisher.clock.hasPrevious != test.wantClock {
@@ -300,5 +304,86 @@ func TestValidateH264SPSBounds(t *testing.T) {
 				t.Fatalf("validateH264SPS() error = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// The receiver detects keyframe-only video from what Push found in each frame.
+func TestReceiverCountsKeyframesFoundByThePublisher(t *testing.T) {
+	server, _ := startTestRTSPServer(t)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/keyframes"})
+	t.Cleanup(publisher.Close)
+	receiver := liveReceiver{
+		ctx: context.Background(), publisher: publisher, log: slog.Default(),
+		startupTimeout: time.Minute, silenceTimeout: time.Minute,
+	}
+	for i, step := range []struct {
+		accessUnit []byte
+		alone      int
+	}{{testIDR[:17], 0}, {testIDR, 1}, {testIDR, 2}, {testPFrame, 0}, {testIDR, 1}} {
+		if _, err := receiver.handleVideo(videoFrame{timestamp: uint32(i * 40), accessUnit: step.accessUnit}); err != nil {
+			t.Fatal(err)
+		}
+		if receiver.keyframesAlone != step.alone {
+			t.Fatalf("frame %d: consecutive keyframes = %d, want %d", i, receiver.keyframesAlone, step.alone)
+		}
+	}
+}
+
+// benchmarkPublisher publishes to an RTSP server without readers.
+func benchmarkPublisher(b *testing.B) *videoPublisher {
+	server, err := ListenRTSP("127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(server.Close)
+	publisher := newVideoPublisher(RTSPOutput{Server: server, Path: "/bench", Log: slog.New(slog.DiscardHandler)})
+	b.Cleanup(publisher.Close)
+	return publisher
+}
+
+// BenchmarkLiveVideoFrame measures the receiver path of one video frame, in
+// GOPs of one 60 kB IDR and 24 P frames of 15 kB.
+func BenchmarkLiveVideoFrame(b *testing.B) {
+	slice := func(header byte, size int) []byte {
+		return append([]byte{0, 0, 0, 1, header}, bytes.Repeat([]byte{0xaa}, size)...)
+	}
+	frames := [][]byte{append(append([]byte(nil), testIDR[:17]...), slice(0x65, 60_000)...)}
+	for range 24 {
+		frames = append(frames, slice(0x41, 15_000))
+	}
+	receiver := liveReceiver{
+		ctx: context.Background(), publisher: benchmarkPublisher(b), log: slog.New(slog.DiscardHandler),
+		startupTimeout: time.Minute, silenceTimeout: time.Minute,
+	}
+	for i := 0; b.Loop(); i++ {
+		frame := videoFrame{timestamp: uint32(i * 40), accessUnit: frames[i%len(frames)]}
+		if _, err := receiver.handleVideo(frame); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if receiver.publisher.PublishedFrames() == 0 {
+		b.Fatal("nothing published")
+	}
+}
+
+// BenchmarkPushAudio measures the path of one AAC frame of the camera.
+func BenchmarkPushAudio(b *testing.B) {
+	publisher := benchmarkPublisher(b)
+	parameters := &audioParameters{sampleRate: 8000, sampleSize: 16, channels: 1}
+	frames := netvuetest.SilentADTS(8000, 1, 8)
+	if err := publisher.PushAudio(audioFrame{payload: frames[0]}, parameters); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := publisher.Push(testIDR, 0); err != nil || publisher.audioMedia == nil {
+		b.Fatalf("publication with audio: %v", err)
+	}
+	for i := 0; b.Loop(); i++ {
+		frame := audioFrame{timestamp: uint32(i * 128), payload: frames[i%len(frames)]}
+		if err := publisher.PushAudio(frame, parameters); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if publisher.Generation() != 1 {
+		b.Fatalf("publication restarted: generation %d", publisher.Generation())
 	}
 }

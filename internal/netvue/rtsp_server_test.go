@@ -35,7 +35,7 @@ func publishTestStream(t *testing.T, output RTSPOutput) *videoPublisher {
 	t.Helper()
 	publisher := newVideoPublisher(output)
 	t.Cleanup(publisher.Close)
-	if err := publisher.Push(testIDR, 0); err != nil {
+	if _, err := publisher.Push(testIDR, 0); err != nil {
 		t.Fatal(err)
 	}
 	return publisher
@@ -112,6 +112,22 @@ func requireRTSPStatus(t *testing.T, err error, want base.StatusCode) {
 	}
 }
 
+// gortsplib stops the whole server at the first Accept error.
+func TestRTSPServerWaitReturnsWhenAcceptFails(t *testing.T) {
+	server, _ := startTestRTSPServer(t)
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Wait() }()
+	_ = server.server.NetListener().Close()
+	select {
+	case err := <-stopped:
+		if err == nil {
+			t.Fatal("Wait() = nil after an Accept error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait() did not return after an Accept error")
+	}
+}
+
 func TestRTSPServerDescribeOfUnpublishedPathIsNotFound(t *testing.T) {
 	server, address := startTestRTSPServer(t)
 	publisher := publishTestStream(t, RTSPOutput{Server: server, Path: "/camera"})
@@ -136,7 +152,7 @@ func TestRTSPServerServesAnAliasUntilUnpublished(t *testing.T) {
 	// The alias is taken: another stream cannot be published there.
 	second := newVideoPublisher(RTSPOutput{Server: server, Path: "/camera_sd"})
 	defer second.Close()
-	if err := second.Push(testIDR, 0); !errors.Is(err, ErrVideoFatal) {
+	if _, err := second.Push(testIDR, 0); !errors.Is(err, ErrVideoFatal) {
 		t.Fatalf("publish on a taken alias: %v", err)
 	}
 	publisher.Close()
@@ -169,7 +185,7 @@ func TestRTSPServerRejectsAlreadyPublishedPath(t *testing.T) {
 	publishTestStream(t, RTSPOutput{Server: server, Path: "/camera"})
 	second := newVideoPublisher(RTSPOutput{Server: server, Path: "/camera"})
 	defer second.Close()
-	err := second.Push(testIDR, 0)
+	_, err := second.Push(testIDR, 0)
 	if !errors.Is(err, ErrVideoFatal) || retryableSessionError(err) {
 		t.Fatalf("second publisher error = %v, want a fatal error", err)
 	}
@@ -188,7 +204,7 @@ func TestRTSPServerServesTwoReadersAndRestarts(t *testing.T) {
 		}
 		readers[i] = reader
 	}
-	if err := publisher.Push(testPFrame, 100); err != nil {
+	if _, err := publisher.Push(testPFrame, 100); err != nil {
 		t.Fatal(err)
 	}
 	for _, reader := range readers {
@@ -210,7 +226,7 @@ func TestRTSPServerServesTwoReadersAndRestarts(t *testing.T) {
 			t.Fatal("restarted publication kept its old readers")
 		}
 	}
-	if err := publisher.Push(testIDR, 200); err != nil || publisher.Generation() != 2 {
+	if _, err := publisher.Push(testIDR, 200); err != nil || publisher.Generation() != 2 {
 		t.Fatalf("restart: generation %d, error %v", publisher.Generation(), err)
 	}
 	reader, err := readTestRTSP(t, address+"/camera", false)
@@ -251,7 +267,7 @@ func TestRTSPServerBackchannel(t *testing.T) {
 	if err := main.PushAudio(audioFrame{timestamp: 100, payload: audio}, &audioParameters{sampleRate: 8000, channels: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := main.Push(testIDR, 200); err != nil {
+	if _, err := main.Push(testIDR, 200); err != nil {
 		t.Fatal(err)
 	}
 

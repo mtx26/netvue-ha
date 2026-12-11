@@ -1,17 +1,20 @@
-FROM golang:1.26.1-bookworm@sha256:09fb8a652cf7a990b714c46a9f0f5fd2d5bc2222d995166b91907c1c05b7d0e8 AS build
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+# The CI passes the commit; GET /api/v1/status reports it.
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -buildvcs=false -ldflags="-s -w" \
+    go build -trimpath -buildvcs=false \
+    -ldflags="-s -w -X github.com/mtx26/netvue-ha/internal/manager.Version=${VERSION}" \
     -o /out/netvue-bridge ./cmd/netvue-bridge
 
 # Minimal static LGPL FFmpeg: only the raw PCM -> AAC-LC/ADTS encode of the
 # microphone (internal/manager/opus_aac.go); Opus is decoded in Go. Debian's
 # full ffmpeg package made up most of the image.
-FROM golang:1.26.1-bookworm@sha256:09fb8a652cf7a990b714c46a9f0f5fd2d5bc2222d995166b91907c1c05b7d0e8 AS ffmpeg
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS ffmpeg
 WORKDIR /ffmpeg
 RUN curl -fsSLo ffmpeg.tar.gz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.gz \
     && echo 'ee4c6b542568921eb9bc2e9bdecb269df45223ed73e407bf8123dd0121aa5e9d  ffmpeg.tar.gz' | sha256sum -c - \

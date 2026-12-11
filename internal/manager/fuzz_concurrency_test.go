@@ -41,7 +41,7 @@ func TestManagerCloseRacesWithLifecycleOperations(t *testing.T) {
 				for _, err := range []error{
 					func() error { _, _, err := manager.AddCamera(host, name, ""); return err }(),
 					func() error { _, err := manager.StopCamera(ctx, host); return err }(),
-					func() error { _, _, err := manager.StartCamera(host); return err }(),
+					func() error { _, _, err := manager.StartCamera(ctx, host); return err }(),
 					func() error { _, err := manager.DeleteCamera(ctx, host); return err }(),
 				} {
 					if !acceptable(err) {

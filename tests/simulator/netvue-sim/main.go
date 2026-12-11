@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,7 +41,9 @@ func run() error {
 	}
 	opts := netvuetest.Options{
 		Host: *host, TCPPort: *port, DiscoveryBind: "0.0.0.0", Audio: *audio,
-		Logf: func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+		// Unique per camera, as on real ones: Home Assistant names streams after it.
+		SerialNumber: "sim-" + strings.ReplaceAll(*host, ".", "-"),
+		Logf:         func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
 	}
 	if *reject {
 		opts.RejectLogins = 1

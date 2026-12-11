@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import ServiceCall
 
@@ -138,7 +139,7 @@ class AlertsTests(HassTestCase):
 
     async def test_frigate_starting_checks_the_camera_names_again(self):
         cam = await self.create_entry(name="Garage")
-        with patch.object(alerts, "async_follow_renames", AsyncMock()) as follow:
+        with patch.object(alerts, "async_sync_names", AsyncMock()) as follow:
             await self.receive("offline", "frigate/available")
             follow.assert_not_called()
             await self.receive("online", "frigate/available")
@@ -245,6 +246,22 @@ class AlertsTests(HassTestCase):
         # It rings once: a new description of it only updates the text.
         self.assertEqual(again["data"]["push"], {"interruption-level": "passive"})
 
+    async def test_a_delivery_rings_despite_the_delay_but_not_from_a_camera_not_chosen(self):
+        await self.create_entry(name="Garage")
+        jardin = await self.create_entry(name="Jardin", host="192.168.129.1")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_delay=10, alert_cameras=[jardin.id])
+        await self.receive(review(camera="jardin", review_id="first", detections=["a"]))
+        await self.receive(review(camera="jardin", review_id="held", detections=["b"]))
+        await self.receive(json.dumps({"type": "description", "id": "c", "camera": "garage",
+                                       "description": "Livraison : un colis au garage."}),
+                           "frigate/tracked_object_update")
+        await self.receive(json.dumps({"type": "description", "id": "b", "camera": "jardin",
+                                       "description": "Livraison : un colis au jardin."}),
+                           "frigate/tracked_object_update")
+        self.assertEqual([(sent["data"]["tag"], sent["message"]) for _, sent in self.sent],
+                         [("first", "person"), ("held", "Livraison : un colis au jardin.")])
+
     async def test_a_delivery_rings_again_on_its_sent_alert(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
@@ -326,6 +343,24 @@ class AlertsTests(HassTestCase):
         for index in (0, 1, 3):
             timers[index][1].assert_called_once_with()
 
+    async def test_reloading_while_an_alert_waits_for_the_ai(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_ai_wait=30)
+        call_later, cancels = alerts.async_call_later, []
+
+        def waiting(hass, delay, action):
+            cancels.append(Mock(wraps=call_later(hass, delay, action)))
+            return cancels[-1]
+
+        with patch.object(alerts, "async_call_later", waiting):
+            await self.receive(review())
+        self.assertTrue(await self.hass.config_entries.async_reload(self.bridge_entry.entry_id))
+        await self.hass.async_block_till_done()
+        self.assertIs(self.bridge_entry.state, ConfigEntryState.LOADED)
+        cancels[0].assert_called_once_with()
+        self.assertEqual(self.sent, [])
+
     async def test_objects_not_chosen_do_not_stop_the_wait_for_the_ai(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
@@ -369,17 +404,19 @@ class AlertsTests(HassTestCase):
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
-        await self.choose_phones([mine])
+        # At any hour: the alert hours do not apply.
+        await self.choose_phones([mine], alert_start="22:00:00", alert_end="07:00:00")
         coordinator = self.bridge_entry.runtime_data
         start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
         self.rtsp_available = False
-        for minutes in (0, 4, 5, 6):
-            with patch.object(alerts.dt_util, "utcnow",
-                              return_value=start + timedelta(minutes=minutes)):
-                await coordinator.async_refresh()
-        self.rtsp_available = True
-        await coordinator.async_refresh()
-        await coordinator.async_refresh()
+        with patch.object(alerts.dt_util, "now", return_value=start):
+            for minutes in (0, 4, 5, 6):
+                with patch.object(alerts.dt_util, "utcnow",
+                                  return_value=start + timedelta(minutes=minutes)):
+                    await coordinator.async_refresh()
+            self.rtsp_available = True
+            await coordinator.async_refresh()
+            await coordinator.async_refresh()
         await self.hass.async_block_till_done()
 
         offline, back = (sent for _, sent in self.sent)
@@ -388,6 +425,25 @@ class AlertsTests(HassTestCase):
                                    "data": {"tag": tag}})
         self.assertEqual(back, {"title": "Garage", "message": "Camera back online", "data": {
             "tag": tag, "push": {"interruption-level": "passive"}}})
+
+    async def test_reloading_neither_notifies_an_outage_again_nor_forgets_its_end(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
+        self.rtsp_available = False
+        for minutes in (0, 5, "reload", 6, 11, 20, "reload", 21):
+            if minutes == "reload":
+                self.assertTrue(await self.hass.config_entries.async_reload(
+                    self.bridge_entry.entry_id))
+                continue
+            self.rtsp_available = minutes == 21  # back
+            with patch.object(alerts.dt_util, "utcnow",
+                              return_value=start + timedelta(minutes=minutes)):
+                await self.bridge_entry.runtime_data.async_refresh()
+        await self.hass.async_block_till_done()
+        self.assertEqual([sent["message"] for _, sent in self.sent],
+                         ["Camera offline", "Camera back online"])
 
     async def test_an_offline_camera_not_chosen_for_alerts_is_not_notified(self):
         await self.create_entry(name="Garage")
@@ -405,6 +461,24 @@ class AlertsTests(HassTestCase):
                 await coordinator.async_refresh()
         await self.hass.async_block_till_done()
         self.assertEqual([sent["title"] for _, sent in self.sent], ["Jardin"])
+
+    async def test_a_poll_before_the_reload_of_a_removed_camera_does_not_fail(self):
+        await self.create_entry(name="Garage")
+        jardin = await self.create_entry(name="Jardin", host="192.168.129.1")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        coordinator = self.bridge_entry.runtime_data
+        start = datetime(2026, 12, 9, 10, 0, tzinfo=alerts.dt_util.UTC)
+        self.rtsp_available = False
+        with patch.object(alerts.dt_util, "utcnow", return_value=start):
+            await coordinator.async_refresh()
+        # Removed, and the poll comes before the reload.
+        with patch.object(self.hass.config_entries, "async_schedule_reload"):
+            self.hass.config_entries.async_remove_subentry(jardin.entry, jardin.id)
+        with patch.object(alerts.dt_util, "utcnow", return_value=start + timedelta(minutes=5)):
+            await coordinator.async_refresh()
+        await self.hass.async_block_till_done()
+        self.assertEqual(sorted(sent["title"] for _, sent in self.sent), ["Garage", "Jardin"])
 
     async def test_ai_descriptions_of_netvue_cameras_go_to_the_logbook(self):
         await self.create_entry(name="Garage")
@@ -504,10 +578,10 @@ class AlertNotificationTests(HassTestCase):
     async def test_only_new_or_promoted_alerts_of_netvue_cameras_become_notifications(self):
         camera = await self.create_entry(name="Entrée")
         entry = camera.entry
-        self.assertEqual(alert_notification(entry, review("entree"))["title"], "Entrée")
+        self.assertEqual(alert_notification(self.hass, entry, review("entree"))["title"], "Entrée")
         # Frigate promotes a detection to an alert with an update.
         promoted = review("entree", kind="update", before="detection")
-        self.assertEqual(alert_notification(entry, promoted)["title"], "Entrée")
+        self.assertEqual(alert_notification(self.hass, entry, promoted)["title"], "Entrée")
         for payload in (
             review("entree", severity="detection"),
             review("entree", severity="detection", kind="update", before="detection"),
@@ -522,7 +596,7 @@ class AlertNotificationTests(HassTestCase):
             json.dumps([]),
         ):
             with self.subTest(payload=payload):
-                self.assertIsNone(alert_notification(entry, payload))
+                self.assertIsNone(alert_notification(self.hass, entry, payload))
 
     async def test_chosen_cameras_and_objects_filter_the_reviews(self):
         garage = await self.create_entry(name="Garage")
@@ -532,13 +606,13 @@ class AlertNotificationTests(HassTestCase):
             "alert_cameras": [jardin.id], "alert_objects": ["dog"]})
         # A chosen object is sent even when Frigate only lists it as a detection.
         dog = review("jardin", severity="detection", objects=["dog-verified"])
-        self.assertEqual(alert_notification(entry, dog)["message"], "dog")
+        self.assertEqual(alert_notification(self.hass, entry, dog)["message"], "dog")
         for payload in (
             review("jardin", objects=["person"]),
             review("garage", objects=["dog"]),
         ):
             with self.subTest(payload=payload):
-                self.assertIsNone(alert_notification(entry, payload))
+                self.assertIsNone(alert_notification(self.hass, entry, payload))
 
     async def test_alert_hours_may_span_midnight(self):
         night = {"alert_start": "22:00:00", "alert_end": "07:00:00"}
@@ -556,6 +630,6 @@ class AlertNotificationTests(HassTestCase):
 
     async def test_an_alert_without_objects_or_detections_still_notifies(self):
         camera = await self.create_entry(name="Garage")
-        notification = alert_notification(camera.entry, review(objects=[], detections=[]))
+        notification = alert_notification(self.hass, camera.entry, review(objects=[], detections=[]))
         self.assertEqual(notification["message"], "garage")
         self.assertNotIn("image", notification["data"])

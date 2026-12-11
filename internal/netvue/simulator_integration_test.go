@@ -1,9 +1,13 @@
 package netvue
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,6 +153,60 @@ func TestSimulatorFaultsStopRunSession(t *testing.T) {
 				t.Fatalf("no diagnostic for %v", err)
 			}
 		})
+	}
+}
+
+// The camera answers the LIVE request with A=11 P=[4] and keeps the
+// connection open: the session must not wait for the 15 s startup deadline.
+func TestSimulatorSessionLimitErrorStopsRunSessionAtOnce(t *testing.T) {
+	camera := netvuetest.Start(t, netvuetest.Options{Host: netvuetest.AllocHost(simulatorGroup)})
+	if err := camera.FailNext("live", "sessions-limit"); err != nil {
+		t.Fatal(err)
+	}
+	rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/netvue", freeLoopbackPort(t))
+	ctx := simulatorContext(t, 10*time.Second)
+	started := time.Now()
+	err := RunSession(ctx, "127.0.0.1", camera.Host(), rtspURL, 0)
+	if !errors.Is(err, ErrCameraError) || time.Since(started) > 5*time.Second {
+		t.Fatalf("RunSession() = %v after %v, want the camera error at once", err, time.Since(started))
+	}
+	if got := SessionDiagnostic(err); !strings.Contains(got, "SESSIONS_LIMIT_EXCESS") {
+		t.Fatalf("diagnostic = %q, want the session limit named", got)
+	}
+}
+
+// Each session message names its camera and stream (several cameras, two
+// sessions each), and the first published image of a connection is reported
+// once, so that a recovery shows in the logs.
+func TestSessionLogsNameCameraAndStream(t *testing.T) {
+	server, _ := startTestRTSPServer(t)
+	sim := netvuetest.Start(t, netvuetest.Options{Host: netvuetest.AllocHost(simulatorGroup)})
+	var logs bytes.Buffer
+	output := RTSPOutput{Server: server, Path: "/sim"}
+	output.Log = slog.New(slog.NewTextHandler(&logs, nil)).With("camera", sim.Host(), "stream", output.Path)
+	ctx := simulatorContext(t, 10*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- runSessionWithCachedCamera(ctx, "127.0.0.1", sim.Host(), output, 3*time.Second, nil, nil, nil, nil, QualityAuto, false)
+	}()
+	if err := sim.Wait(ctx, "video", func(s netvuetest.Snapshot) bool { return s.VideoFrames >= 3 }); err != nil {
+		t.Fatal(err)
+	}
+	sim.SetVideo(netvuetest.SolidH264(128, 64, 0, 0, 255, 10))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	text := logs.String()
+	if got := strings.Count(text, `msg="Netvue camera stream published"`); got != 1 {
+		t.Fatalf("%d first-publication messages, want 1:\n%s", got, text)
+	}
+	if !strings.Contains(text, "H.264 parameters changed") {
+		t.Fatalf("no publisher message in:\n%s", text)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		if !strings.Contains(line, "camera="+sim.Host()+" stream=/sim") {
+			t.Fatalf("message without camera and stream: %s", line)
+		}
 	}
 }
 

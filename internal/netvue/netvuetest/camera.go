@@ -48,15 +48,12 @@ type Options struct {
 	// Audio advertises an audio channel and streams AudioFrames (ADTS).
 	Audio bool
 	// Flip, Light and SDCard are advertised discovery capabilities.
-	Flip     bool
-	Light    bool
-	SDCard   bool
-	WiFiSSID string
-	// WiFiSignalLevel is the raw integer announced by discovery, without an
-	// assumed unit.
-	WiFiSignalLevel *int
-	AudioFrames     [][]byte
-	AudioRate       int // defaults to 8000
+	Flip        bool
+	Light       bool
+	SDCard      bool
+	WiFiSSID    string
+	AudioFrames [][]byte
+	AudioRate   int // defaults to 8000
 	// AudioChannels defaults to 1.
 	AudioChannels int
 	// RejectLogins makes the first N logins answer with a rejection (C=5).
@@ -72,7 +69,7 @@ type Options struct {
 var faultModes = map[string][]string{
 	"login": {"close-connection", "login-timeout", "flagged-header", "wrong-packet-kind",
 		"invalid-json", "missing-result", "unsupported-version"},
-	"live":  {"invalid-json", "missing-result", "rejected-result"},
+	"live":  {"invalid-json", "missing-result", "rejected-result", "sessions-limit"},
 	"media": {"unsupported-type", "truncated-video", "stall"},
 }
 
@@ -398,11 +395,8 @@ func (c *Camera) discoveryLoop() {
 			continue
 		}
 		capabilities := []any{c.opts.Audio, c.opts.Flip, c.opts.Light, c.opts.SDCard}
-		if c.opts.WiFiSSID != "" || c.opts.WiFiSignalLevel != nil {
+		if c.opts.WiFiSSID != "" {
 			capabilities = append(capabilities, c.opts.WiFiSSID)
-			if c.opts.WiFiSignalLevel != nil {
-				capabilities = append(capabilities, *c.opts.WiFiSignalLevel)
-			}
 		}
 		reply := Command(map[string]any{
 			"A": 8, "V": 2, "C": 0,
@@ -608,6 +602,10 @@ func (c *Camera) live(ctx context.Context, s *session, u unit) bool {
 	case "rejected-result":
 		_ = s.write(Command(map[string]any{"A": 3, "V": 2, "C": 1}))
 		return false
+	case "sessions-limit":
+		// A=11 P=[4]: SESSIONS_LIMIT_EXCESS (APK ENvCameraCMDError), never
+		// observed on a real camera; the connection stays open.
+		return s.write(Command(map[string]any{"A": 11, "V": 1, "C": 0, "P": []int{4}})) == nil
 	}
 	if wantAudio && (!c.opts.Audio || c.opts.RejectAudioSelection) {
 		return s.write(Command(map[string]any{"A": 3, "V": 2, "C": 1})) == nil

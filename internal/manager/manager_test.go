@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mtx26/netvue-ha/internal/netvue"
+	"github.com/mtx26/netvue-ha/internal/netvue/netvuetest"
 )
 
 func TestManagerRunsFiveIndependentCameras(t *testing.T) {
@@ -73,10 +74,6 @@ func TestCameraHealthTracksMediaRecoveryWithoutAffectingOtherCameras(t *testing.
 		<-ctx.Done()
 		return nil
 	})
-	manager.runObserved = func(ctx context.Context, _, _, _, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
-		<-ctx.Done()
-		return nil
-	}
 	for _, host := range []string{"192.168.10.20", "192.168.10.21"} {
 		if _, _, err := manager.AddCamera(host, "camera_"+host[len(host)-2:], ""); err != nil {
 			t.Fatal(err)
@@ -171,7 +168,7 @@ func TestSDCameraServesItsSubStreamFromItsOnlySession(t *testing.T) {
 		return nil
 	})
 	qualities := make(chan string, 1)
-	manager.runObserved = func(ctx context.Context, _, _, _, quality string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
+	manager.runSession = func(ctx context.Context, _, _, _, quality string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent)) error {
 		qualities <- quality
 		<-ctx.Done()
 		return nil
@@ -390,7 +387,7 @@ func TestManagerStopDeleteAndRestart(t *testing.T) {
 		t.Fatalf("StopCamera() = %+v, %v", stopped, err)
 	}
 
-	if _, startedAgain, err := manager.StartCamera("192.168.10.20"); err != nil || !startedAgain {
+	if _, startedAgain, err := manager.StartCamera(context.Background(), "192.168.10.20"); err != nil || !startedAgain {
 		t.Fatalf("StartCamera() = started %v, error %v", startedAgain, err)
 	}
 	waitForStart(t, started, 2)
@@ -402,11 +399,18 @@ func TestManagerStopDeleteAndRestart(t *testing.T) {
 	}
 }
 
-func TestStopAndDeleteRespectContextWhileWaitingForCameraOperation(t *testing.T) {
+func TestLifecycleOperationsRespectContextWhileWaitingForCameraOperation(t *testing.T) {
 	tests := []struct {
 		name string
 		run  func(*Manager, context.Context) (bool, error)
 	}{
+		{
+			name: "start",
+			run: func(manager *Manager, ctx context.Context) (bool, error) {
+				_, _, err := manager.StartCamera(ctx, "192.168.10.20")
+				return false, err
+			},
+		},
 		{
 			name: "stop",
 			run: func(manager *Manager, ctx context.Context) (bool, error) {
@@ -445,8 +449,10 @@ func TestStopAndDeleteRespectContextWhileWaitingForCameraOperation(t *testing.T)
 			manager.mu.RLock()
 			session := manager.cameras["192.168.10.20"]
 			manager.mu.RUnlock()
-			session.operationMu.Lock()
-			defer session.operationMu.Unlock()
+			if err := session.lockOperation(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer session.unlockOperation()
 
 			ctx, cancel := context.WithCancel(context.Background())
 			result := make(chan struct {
@@ -560,7 +566,7 @@ func TestDeleteSerializesWithConcurrentRestart(t *testing.T) {
 
 	restarted := make(chan error, 1)
 	go func() {
-		_, _, err := manager.StartCamera("192.168.10.20")
+		_, _, err := manager.StartCamera(context.Background(), "192.168.10.20")
 		restarted <- err
 	}()
 	releaseSession()
@@ -663,6 +669,64 @@ func TestSessionErrorDiagnosticsDoNotExposeUnderlyingErrors(t *testing.T) {
 				t.Errorf("SessionDiagnostic() = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// lockedBuffer collects the logs of running sessions.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Several cameras run two sessions each: every session message must name its
+// camera and its stream.
+func TestManagerSessionLogsNameCameraAndStream(t *testing.T) {
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	server, err := netvue.ListenRTSP("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	camera := netvuetest.Start(t, netvuetest.Options{Host: netvuetest.AllocHost(managerCameraGroup)})
+	manager, err := New(context.Background(), "127.0.0.1", server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := manager.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, _, err := manager.AddCamera(camera.Host(), "logged", ""); err != nil {
+		t.Fatal(err)
+	}
+	published := `msg="Netvue camera stream published" camera=` + camera.Host()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		text := logs.String()
+		if strings.Contains(text, published+" stream=/logged width=") &&
+			strings.Contains(text, published+" stream=/logged_sd width=") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no first publication named by camera and stream for both sessions:\n%s", text)
+		}
 	}
 }
 
@@ -783,13 +847,28 @@ func TestManagerHTTPRoutesReconcileAndDeleteCameras(t *testing.T) {
 	request(t, handler, http.MethodGet, "/api/v1/cameras/192.168.10.20", "", http.StatusNotFound)
 }
 
+// Home Assistant reads the bridge build and the revision of its code.
+func TestStatusReportsBridgeVersionAndRevision(t *testing.T) {
+	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
+		<-ctx.Done()
+		return nil
+	})
+	status := request(t, manager.Handler(), http.MethodGet, "/api/v1/status", "", http.StatusOK)
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(status.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if string(body["version"]) != `"dev"` || string(body["revision"]) != fmt.Sprint(revision) || string(body["cameras"]) != "[]" {
+		t.Fatalf("status = %s, want version \"dev\" without build flag, revision %d and no camera", status.Body.String(), revision)
+	}
+}
+
 func TestManagerHTTPDiscovery(t *testing.T) {
 	manager := newTestManager(t, func(ctx context.Context, _, _, _ string) error {
 		<-ctx.Done()
 		return nil
 	})
 	audio := true
-	signal := -48
 	discoveredCamera := netvue.DiscoveryResult{
 		Host:           "192.168.10.20",
 		ConnectionPort: 9000,
@@ -798,7 +877,6 @@ func TestManagerHTTPDiscovery(t *testing.T) {
 			FirmwareVersion: "synthetic-firmware",
 			Capabilities:    &netvue.DeviceCapabilities{Audio: &audio},
 			WiFiSSID:        "synthetic-wifi",
-			WiFiSignalLevel: &signal,
 		},
 	}
 	manager.discoverLAN = func(_ context.Context, source string) ([]netvue.DiscoveryResult, error) {
@@ -854,13 +932,11 @@ func TestManagerDiscoveryUpdatesMetadataWithoutRestartingCamera(t *testing.T) {
 	handler := manager.Handler()
 
 	audio := true
-	signal := -42
 	initialMetadata := &netvue.DiscoveryMetadata{
 		SerialNumber:    "duplicate-serial",
 		FirmwareVersion: "fw-1",
 		Capabilities:    &netvue.DeviceCapabilities{Audio: &audio},
 		WiFiSSID:        "local-network",
-		WiFiSignalLevel: &signal,
 	}
 	manager.discoverLAN = func(context.Context, string) ([]netvue.DiscoveryResult, error) {
 		return []netvue.DiscoveryResult{
@@ -902,16 +978,14 @@ func TestManagerDiscoveryUpdatesMetadataWithoutRestartingCamera(t *testing.T) {
 		t.Fatalf("duplicate serial cameras were conflated: %+v, found %v", second, found)
 	}
 
-	updatedSignal := 0
-	audio = false
+	noAudio := false
 	manager.discoverLAN = func(context.Context, string) ([]netvue.DiscoveryResult, error) {
 		return []netvue.DiscoveryResult{{
 			Host:           "192.168.10.20",
 			ConnectionPort: 9010,
 			Metadata: &netvue.DiscoveryMetadata{
 				FirmwareVersion: "fw-2",
-				Capabilities:    &netvue.DeviceCapabilities{Audio: &audio},
-				WiFiSignalLevel: &updatedSignal,
+				Capabilities:    &netvue.DeviceCapabilities{Audio: &noAudio},
 			},
 		}}, nil
 	}
@@ -921,11 +995,15 @@ func TestManagerDiscoveryUpdatesMetadataWithoutRestartingCamera(t *testing.T) {
 		first.Metadata.SerialNumber != "duplicate-serial" ||
 		first.Metadata.FirmwareVersion != "fw-2" ||
 		first.Metadata.WiFiSSID != "" ||
-		first.Metadata.WiFiSignalLevel == nil || *first.Metadata.WiFiSignalLevel != 0 ||
 		first.Metadata.Capabilities == nil ||
 		first.Metadata.Capabilities.Audio == nil || *first.Metadata.Capabilities.Audio ||
 		first.ConnectionPort != 9010 {
 		t.Fatalf("camera metadata after refresh = %+v, found %v", first, found)
+	}
+	// The metadata shared with the first discovery was not modified.
+	if second, _ := manager.Camera("192.168.10.21"); second.Metadata.FirmwareVersion != "fw-1" ||
+		second.Metadata.WiFiSSID != "local-network" || !*second.Metadata.Capabilities.Audio {
+		t.Fatalf("refreshing one camera changed another: %+v", second.Metadata)
 	}
 	manager.discoverLAN = func(context.Context, string) ([]netvue.DiscoveryResult, error) {
 		return []netvue.DiscoveryResult{{
@@ -937,8 +1015,7 @@ func TestManagerDiscoveryUpdatesMetadataWithoutRestartingCamera(t *testing.T) {
 	if !found || first.Metadata == nil ||
 		first.Metadata.SerialNumber != "duplicate-serial" ||
 		first.Metadata.FirmwareVersion != "fw-2" ||
-		first.Metadata.WiFiSSID != "" ||
-		first.Metadata.WiFiSignalLevel != nil || first.Metadata.Capabilities != nil ||
+		first.Metadata.WiFiSSID != "" || first.Metadata.Capabilities != nil ||
 		first.ConnectionPort != 9020 {
 		t.Fatalf("camera metadata after omitted fields = %+v, found %v", first, found)
 	}
@@ -1138,11 +1215,52 @@ func TestRunWaitsForTheRTSPPortThenGivesUp(t *testing.T) {
 	}
 }
 
-func newTestManager(t *testing.T, runner sessionRunner) *Manager {
+// A stopped RTSP server leaves every camera dark: the bridge must exit so that
+// Swarm restarts it, instead of keeping a healthy control API.
+func TestRunFailsWhenTheRTSPServerStops(t *testing.T) {
+	servers := make(chan *netvue.RTSPServer, 1)
+	previous := listenRTSP
+	listenRTSP = func(address string) (*netvue.RTSPServer, error) {
+		server, err := previous(address)
+		if err == nil {
+			servers <- server
+		}
+		return server, err
+	}
+	t.Cleanup(func() { listenRTSP = previous })
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := free.Addr().String()
+	_ = free.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- run(ctx, "192.168.10.2", api, "127.0.0.1:0") }()
+	select {
+	case server := <-servers:
+		server.Close()
+	case <-ctx.Done():
+		t.Fatal("the RTSP server did not start")
+	}
+	if err := <-result; err == nil || ctx.Err() != nil {
+		t.Fatalf("run() = %v (context %v), want an error as soon as the RTSP server stops", err, ctx.Err())
+	}
+}
+
+// newTestManager runs each camera's main session as run(ctx, source, host,
+// rtspURL); tests that need its other arguments replace runSession.
+func newTestManager(t testing.TB, run func(context.Context, string, string, string) error) *Manager {
 	t.Helper()
-	manager, err := newManager(context.Background(), "192.168.10.2", runner)
+	manager, err := newManager(context.Background(), "192.168.10.2")
 	if err != nil {
 		t.Fatalf("newManager() error = %v", err)
+	}
+	manager.runSession = func(
+		ctx context.Context, source, host, rtspURL, _ string, _ *netvue.LiveTalkback, _ func(netvue.SessionEvent),
+	) error {
+		return run(ctx, source, host, rtspURL)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

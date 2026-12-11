@@ -100,14 +100,6 @@ func TestLiveTalkSessionEndRacingWritersAndClose(t *testing.T) {
 			t.Fatal("talkback operation did not return after the session ended")
 		}
 	}
-	select {
-	case <-stream.Done():
-	case <-time.After(time.Second):
-		t.Fatal("stream was not ended")
-	}
-	if err := stream.Err(); !errors.Is(err, ErrTalkClosed) {
-		t.Fatalf("stream.Err() = %v, want ErrTalkClosed", err)
-	}
 	if err := stream.WriteADTS(ctx, frame); !errors.Is(err, ErrTalkClosed) {
 		t.Fatalf("write after session end = %v, want ErrTalkClosed", err)
 	}
@@ -145,17 +137,12 @@ func TestLiveTalkControllersAreIsolatedUnderConcurrency(t *testing.T) {
 	// Ending one camera's session must not disturb the others.
 	controllers[0].detach()
 	for i, stream := range streams[1:] {
-		select {
-		case <-stream.Done():
-			t.Fatalf("camera %d stream ended by another camera", i+1)
-		default:
-		}
 		if err := stream.WriteADTS(ctx, testADTS(11, 1, 1)); err != nil {
-			t.Fatalf("camera %d write: %v", i+1, err)
+			t.Fatalf("camera %d stream ended by another camera: %v", i+1, err)
 		}
 	}
-	if err := streams[0].Err(); !errors.Is(err, ErrTalkClosed) {
-		t.Fatalf("camera 0 stream error = %v", err)
+	if err := streams[0].WriteADTS(ctx, testADTS(11, 1, 1)); !errors.Is(err, ErrTalkClosed) {
+		t.Fatalf("camera 0 write after its session ended = %v", err)
 	}
 }
 

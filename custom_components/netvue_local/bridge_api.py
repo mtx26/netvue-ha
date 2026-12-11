@@ -16,9 +16,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import QUALITY_HD, QUALITY_SD
-from .rtsp import stream_name_for_host, stream_url_from_name, validate_host
+from .rtsp import stream_url_from_name, validate_host
 
 API_URL = "http://127.0.0.1:8765/api/v1"
+# Revision of the bridge's code (status "revision") this integration was written
+# with: the bridge raises it with every change, and CI keeps both equal.
+BRIDGE_REVISION = 1
 REQUEST_TIMEOUT = 5
 DISCOVERY_TIMEOUT = 30
 
@@ -39,7 +42,6 @@ class CameraMetadata:
     firmware_version: str | None
     capabilities: dict[str, bool]
     wifi_ssid: str | None
-    wifi_signal_level: int | None
 
 
 class CameraHealth(NamedTuple):
@@ -98,7 +100,6 @@ def _camera_metadata(data) -> CameraMetadata | None:
     serial = data.get("serial_number")
     firmware = data.get("firmware_version")
     ssid = data.get("wifi_ssid")
-    signal = data.get("wifi_signal_level")
     capabilities = data.get("capabilities")
     return CameraMetadata(
         serial_number=serial if isinstance(serial, str) and serial else None,
@@ -108,7 +109,6 @@ def _camera_metadata(data) -> CameraMetadata | None:
             if isinstance(capabilities, dict) and type(capabilities.get(key)) is bool
         },
         wifi_ssid=ssid if isinstance(ssid, str) else None,
-        wifi_signal_level=signal if type(signal) is int else None,
     )
 
 
@@ -142,9 +142,8 @@ def _camera_health(health) -> CameraHealth | None:
     )
 
 
-def parse_camera(data, host: str) -> SessionStatus:
+def parse_camera(data, host: str, stream_name: str) -> SessionStatus:
     """Session of one bridge camera, checked against the stream HA expects."""
-    stream_name = stream_name_for_host(host)
     if (not isinstance(data, dict) or data.get("host") != host
             or data.get("stream_name") != stream_name
             or data.get("rtsp_url") != stream_url_from_name(stream_name)
@@ -166,25 +165,38 @@ def _sub_stream_state(data) -> str | None:
     return state if state in ("connecting", "connected", "unavailable") else None
 
 
-async def async_get_cameras(hass: HomeAssistant) -> dict[str, dict]:
-    """Cameras of the bridge, by host (raw, parsed by parse_camera)."""
+class BridgeStatus(NamedTuple):
+    cameras: dict[str, dict]  # by host, raw (parsed by parse_camera)
+    version: str | None
+    # None from a bridge older than the field.
+    revision: int | None
+
+
+async def async_get_status(hass: HomeAssistant) -> BridgeStatus:
     _, data = await async_request(hass, "GET", "status")
     cameras = data.get("cameras") if isinstance(data, dict) else None
     if not isinstance(cameras, list) or not all(
             isinstance(camera, dict) and isinstance(camera.get("host"), str)
             for camera in cameras):
         raise BridgeError("Bridge returned an invalid status")
-    return {camera["host"]: camera for camera in cameras}
+    version, revision = data.get("version"), data.get("revision")
+    return BridgeStatus(
+        {camera["host"]: camera for camera in cameras},
+        version if isinstance(version, str) else None,
+        revision if type(revision) is int else None,
+    )
 
 
-async def async_add_camera(hass: HomeAssistant, host: str, quality: str) -> SessionStatus:
+async def async_add_camera(
+    hass: HomeAssistant, host: str, stream_name: str, quality: str
+) -> SessionStatus:
     """Start the camera's session; an existing session is returned unchanged."""
-    camera = {"host": host, "stream_name": stream_name_for_host(host)}
+    camera = {"host": host, "stream_name": stream_name}
     if quality != QUALITY_HD:
         # Only then: a bridge older than the setting refuses the field.
         camera["quality"] = quality
     _, data = await async_request(hass, "POST", "cameras", ok=(200, 202), json=camera)
-    return parse_camera(data, host)
+    return parse_camera(data, host, stream_name)
 
 
 async def async_stop_camera(hass: HomeAssistant, host: str) -> None:
@@ -192,11 +204,11 @@ async def async_stop_camera(hass: HomeAssistant, host: str) -> None:
     await async_request(hass, "POST", f"cameras/{quote(host, safe='.')}/stop")
 
 
-async def async_start_camera(hass: HomeAssistant, host: str) -> SessionStatus:
+async def async_start_camera(hass: HomeAssistant, host: str, stream_name: str) -> SessionStatus:
     """Restart a stopped or failed session."""
     _, data = await async_request(
         hass, "POST", f"cameras/{quote(host, safe='.')}/start", ok=(200, 202))
-    return parse_camera(data, host)
+    return parse_camera(data, host, stream_name)
 
 
 async def async_delete_camera(hass: HomeAssistant, host: str) -> None:
@@ -211,12 +223,13 @@ async def async_set_turn(hass: HomeAssistant, key_id: str, api_token: str) -> No
     })
 
 
-async def async_discover_cameras(hass: HomeAssistant) -> list[str]:
-    """Ask the bridge for a LAN discovery scan; no session is started."""
+async def async_discover_cameras(hass: HomeAssistant) -> dict[str, str | None]:
+    """Serial number (None if not given) of each camera found by a LAN discovery scan
+    of the bridge, by address; no session is started."""
     _, data = await async_request(hass, "POST", "discovery", timeout=DISCOVERY_TIMEOUT)
     if not isinstance(data, dict) or not isinstance(data.get("cameras"), list):
         raise BridgeError("Bridge returned invalid discovery results")
-    hosts = []
+    found: dict[str, str | None] = {}
     for camera in data["cameras"]:
         if not isinstance(camera, dict) or not isinstance(camera.get("host"), str):
             raise BridgeError("Bridge returned invalid discovery results")
@@ -224,6 +237,6 @@ async def async_discover_cameras(hass: HomeAssistant) -> list[str]:
             host = validate_host(camera["host"])
         except ValueError as exc:
             raise BridgeError("Bridge returned invalid discovery results") from exc
-        if host not in hosts:
-            hosts.append(host)
-    return hosts
+        metadata = _camera_metadata(camera.get("metadata"))
+        found.setdefault(host, metadata.serial_number if metadata else None)
+    return found

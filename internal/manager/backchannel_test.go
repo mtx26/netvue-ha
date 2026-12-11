@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"slices"
 	"sync"
@@ -39,7 +40,7 @@ type fakeTalk struct {
 
 func newFakeTalk(t *testing.T) (*fakeTalk, *backchannelTalk) {
 	fake := &fakeTalk{ended: make(chan int, 16)}
-	talk := newBackchannelTalk(context.Background(),
+	talk := newBackchannelTalk(context.Background(), slog.Default(),
 		func(context.Context) (talkSink, error) {
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
@@ -162,6 +163,31 @@ func TestBackchannelTalkIgnoresMutedMicrophone(t *testing.T) {
 	if opens, speeches := fake.state(); opens != 1 ||
 		!slices.Equal(speeches[0], []uint16{voice + 9, voice + 10, voice + 11, voice + 12, voice + 13, voice + 14, voice + 15}) {
 		t.Fatalf("opens = %d, speeches = %v; want the voice from its tenth frame", opens, speeches)
+	}
+}
+
+// A speech ended by the absence of packets must not lend its voice frames to
+// the next sender: a muted microphone joining later must not open a speech.
+func TestBackchannelTalkCountsVoiceAfresh(t *testing.T) {
+	shortTalkTimers(t, 100*time.Millisecond, time.Minute)
+	talkVoiceFrames = 10
+	fake, talk := newFakeTalk(t)
+	for sequence := range uint16(15) {
+		talk.deliver("first", opusPacket(sequence))
+	}
+	fake.waitEnd(t, 1)
+	waitIdle(t, talk)
+	for sequence := range uint16(3) { // the call start of a muted microphone
+		talk.deliver("second", opusPacket(100+sequence))
+	}
+	for range 20 {
+		packet := opusPacket(200)
+		packet.Payload = []byte{0x78, 0x07, 0xc9, 0x79}
+		talk.deliver("second", packet)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if opens, _ := fake.state(); opens != 1 {
+		t.Fatalf("opens = %d: the muted microphone opened a speech", opens)
 	}
 }
 

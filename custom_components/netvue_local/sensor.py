@@ -10,6 +10,9 @@ from .bridge_api import CameraHealth
 from .coordinator import CameraData, NetvueEntity
 
 PARALLEL_UPDATES = 0
+# Bridge diagnostic of an A=11 answer to the LIVE request, often the camera's
+# session limit (SESSIONS_LIMIT_EXCESS); the bridge retries it.
+_CAMERA_REFUSED = "camera reported an error"
 
 
 _DIAGNOSTIC_OPTIONS = [
@@ -17,6 +20,7 @@ _DIAGNOSTIC_OPTIONS = [
     "degraded",
     "reconnecting",
     "connection_unavailable",
+    "camera_refused",
     "recovered",
     "stream_unavailable",
     "bridge_unavailable",
@@ -106,8 +110,6 @@ class NetvueDiagnosticSensor(NetvueEntity, SensorEntity):
             if (metadata := data.session.metadata) is not None:
                 if metadata.wifi_ssid is not None:
                     attributes["wifi_ssid"] = metadata.wifi_ssid
-                if metadata.wifi_signal_level is not None:
-                    attributes["wifi_signal_level"] = metadata.wifi_signal_level
                 if metadata.capabilities:
                     attributes["capabilities"] = metadata.capabilities
         if data.manager_error:
@@ -194,9 +196,15 @@ def _diagnostic_state(data: CameraData) -> str:
             return "protocol_error"
         if "not ready" in error or "interrupted" in error:
             return "video_interrupted"
+        if _CAMERA_REFUSED in error:
+            return "camera_refused"
         return "session_failed"
     if session.health is not None:
         state = session.health.state
+        # The last error is kept after a recovery.
+        if (state in ("reconnecting", "unavailable")
+                and _CAMERA_REFUSED in (session.health.last_error or "").casefold()):
+            return "camera_refused"
         if state in ("degraded", "reconnecting", "recovered"):
             return state
         if state == "unavailable":

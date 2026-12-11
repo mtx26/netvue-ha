@@ -17,12 +17,14 @@ Références : [protocole](./netvue-protocol.md),
 | TCP caméra | 2 s | Connexion à l'adresse et au port annoncés. |
 | Écriture des commandes | 2 s | LOGIN, LIVE, direction audio et talkback. |
 | LOGIN | 4 s | Au plus 8 paquets ; exigence `A=1,V=1/2,C=0`. |
-| Preflight RTSP local | 2 s | Vérification de l'écoute avant découverte. |
-| RTSP gortsplib | 3 s | Lecture et écriture TCP locales. |
+| Port RTSP local au démarrage | 30 s | Réessayé chaque seconde : l'ancien pont peut encore le tenir pendant une mise à jour de stack. |
+| Serveur RTSP (gortsplib) | 10 s | Lecture et écriture : valeurs par défaut de gortsplib. |
 
-Après LOGIN, la caméra reçoit `Q=3,V=2` avec vidéo `[1,0]`, puis audio
-`[2,0]` si sa découverte l'annonce. L'intervalle LIVE est limité à maintenant
-plus un an.
+Après LOGIN, la caméra reçoit `Q=3,V=2` avec la vidéo HD `[1,1]` (flux
+principal) ou SD `[1,3]` (sous-flux `_sd`, ou caméra réglée en qualité `sd`),
+puis audio `[2,0]` si sa découverte l'annonce, sauf pour le sous-flux. Les
+commandes `test` et `run` demandent AUTO `[1,0]`. L'intervalle LIVE est limité
+à maintenant plus un an.
 
 - En cas de refus A/V, une nouvelle demande vidéo seule est tentée une fois.
 - Aucun média n'est accepté avant `A=3,V=1/2,C=0`.
@@ -103,22 +105,23 @@ un diagnostic assaini.
 
 ## Talkback Netvue
 
+Le micro arrive par le backchannel RTSP du flux principal (section suivante).
+Choix Go : l'Opus reçu est décodé en Go puis encodé en AAC-LC/ADTS par FFmpeg,
+au format du canal audio LIVE, et envoyé sur la session vidéo en cours entre
+`Q=5,P=[3]` (seule commande attestée par l'APK) et `Q=5,P=[1]`. Restitution
+au haut-parleur confirmée sur caméra réelle (décembre 2026).
+
 | Élément | Valeur |
 |---|---:|
-| Fichier AAC-LC/ADTS | 30 s max |
-| Taille du fichier | 2 MiB max |
-| Session autonome | 2 min max |
-| Délai initial autonome | 0 à 10 s |
-| Écriture/timeout caméra | 2 s |
-| Ouverture WebRTC | 5 s |
-| Fermeture WebRTC | 5 s |
-| Keepalive WebRTC | 2 s |
-| Durée continue WebRTC | 1 min |
+| Ouverture de la parole côté caméra | 5 s |
+| Écriture d'une commande ou d'une trame | 2 s |
+| Fermeture (`P=[1]`) | 4 s |
 | Cadence | 1024 échantillons par trame |
 
 Les trames sont cadencées selon la fréquence annoncée, sans rattraper les
-écritures lentes par rafale. Le stream talkback est lié à la session active ;
-il ne survit pas à une reconnexion.
+écritures lentes par rafale ; une trame d'un autre format que le canal audio
+sélectionné est refusée. La parole est liée à la session active ; elle ne
+survit pas à une reconnexion.
 
 ## Direct et push-to-talk
 

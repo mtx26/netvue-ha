@@ -66,6 +66,7 @@ func runCommand(
 		return 0
 	}
 
+	slog.Info("Netvue bridge starting", "command", command, "version", manager.Version)
 	if command == "test" {
 		err = runTest(ctx, config.source, config.camera, config.rtspURL, config.duration)
 	} else if command == "run" {

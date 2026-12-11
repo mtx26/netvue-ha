@@ -38,6 +38,7 @@ async def async_get_config_entry_diagnostics(
     turn = coordinator.turn if coordinator else None
     return async_redact_data({
         "loaded": coordinator is not None,
+        "bridge_version": coordinator.bridge_version if coordinator else None,
         "turn": {
             "configured": bool(entry.data.get(CONF_TURN_API_TOKEN)),
             "servers_offered": len(turn.usable()) if turn else 0,

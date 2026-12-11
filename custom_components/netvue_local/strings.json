@@ -33,7 +33,8 @@
       "turn_unavailable": "Cloudflare returned no TURN credentials: check that the token belongs to this key and that the bridge can reach rtc.live.cloudflare.com."
     },
     "abort": {
-      "single_instance_allowed": "Netvue Local is already configured. Add cameras from its page."
+      "single_instance_allowed": "Netvue Local is already configured. Add cameras from its page.",
+      "reconfigure_successful": "Reconfiguration was successful"
     }
   },
   "config_subentries": {
@@ -81,7 +82,8 @@
         "no_cameras": "No new camera found on the network: type its address."
       },
       "abort": {
-        "already_configured": "This camera is already configured."
+        "already_configured": "This camera is already configured.",
+        "reconfigure_successful": "Reconfiguration was successful"
       }
     }
   },
@@ -111,6 +113,7 @@
           "degraded": "Video delayed or interrupted",
           "reconnecting": "Reconnecting",
           "connection_unavailable": "Camera unavailable, retrying",
+          "camera_refused": "Live stream refused by the camera",
           "recovered": "Video restored",
           "stream_unavailable": "Video stream unavailable",
           "bridge_unavailable": "Netvue manager unavailable",
@@ -153,6 +156,14 @@
     "turn_not_migrated": {
       "title": "TURN key not migrated",
       "description": "The bridge used a Cloudflare TURN key that Home Assistant could not take over, so remote viewing through TURN is off. Enter the key ID and API token in **Settings > Devices & services > Netvue Local > Netvue Bridge > Reconfigure**."
+    },
+    "bridge_outdated": {
+      "title": "Netvue bridge outdated",
+      "description": "The Netvue bridge is older than this version of Netvue Local, which may need features it lacks. In Portainer, update the stack with **Re-pull image** enabled (the Netvue Local documentation: Installation > Updating)."
+    },
+    "frigate_refused": {
+      "title": "{camera} not added to Frigate",
+      "description": "Frigate refused to add the camera {camera}: {error}.\n\n- HTTP 401 or 403: the Frigate integration uses Frigate's authenticated port. Set its URL to Frigate's internal port (http://127.0.0.1:5005 with the Netvue stack), then reload Netvue Local.\n- Name already taken: rename the camera in Home Assistant, or add it with Frigate's camera wizard.\n\nNetvue Local tries again at each reload; this repair goes away once the camera is in Frigate."
     }
   },
   "options": {

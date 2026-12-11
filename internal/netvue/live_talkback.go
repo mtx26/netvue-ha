@@ -29,32 +29,12 @@ type liveTalkSession struct {
 }
 
 // TalkStream is bound to the current session, not a future reconnection.
+// Once closed, or when its camera session ends, its writes fail with ErrTalkClosed.
 type TalkStream struct {
 	owner   *LiveTalkback
 	session *liveTalkSession
 	next    time.Time
 	closed  bool
-	done    chan struct{}
-	err     error
-}
-
-// Done closes when the stream is closed or its camera session becomes invalid.
-func (stream *TalkStream) Done() <-chan struct{} { return stream.done }
-
-// Err blocks until Done closes, then reports the stream's ending reason.
-func (stream *TalkStream) Err() error {
-	<-stream.done
-	<-stream.owner.mu
-	defer stream.owner.unlock()
-	return stream.err
-}
-
-func (stream *TalkStream) end(err error) {
-	if !stream.closed {
-		stream.closed = true
-		stream.err = err
-		close(stream.done)
-	}
 }
 
 // AudioFormat returns the selected LIVE audio sample rate and channel count.
@@ -94,13 +74,9 @@ func (c *LiveTalkback) attachIfAbsent(ctx context.Context, writer *sessionWriter
 }
 
 func (c *LiveTalkback) detach() {
-	c.detachWithError(ErrTalkClosed)
-}
-
-func (c *LiveTalkback) detachWithError(err error) {
 	<-c.mu
 	if c.session != nil && c.session.active != nil {
-		c.session.active.end(err)
+		c.session.active.closed = true
 	}
 	c.session = nil
 	c.unlock()
@@ -120,7 +96,7 @@ func (c *LiveTalkback) invalidateSelection(ctx context.Context) error {
 	if s.active == nil {
 		return nil
 	}
-	s.active.end(ErrTalkClosed)
+	s.active.closed = true
 	s.active = nil
 	return liveTalkCommand(ctx, s, sendLiveAudioDirection)
 }
@@ -145,7 +121,7 @@ func (c *LiveTalkback) Open(ctx context.Context) (*TalkStream, error) {
 	if err := liveTalkCommand(ctx, s, sendLiveTalkDirection); err != nil {
 		return nil, err
 	}
-	stream := &TalkStream{owner: c, session: s, done: make(chan struct{})}
+	stream := &TalkStream{owner: c, session: s}
 	s.active = stream
 	return stream, nil
 }
@@ -223,7 +199,7 @@ func (stream *TalkStream) Close(ctx context.Context) error {
 	if stream.closed {
 		return nil
 	}
-	stream.end(ErrTalkClosed)
+	stream.closed = true
 	if c.session != s || s.ctx.Err() != nil {
 		return nil
 	}

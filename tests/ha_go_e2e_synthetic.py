@@ -310,6 +310,10 @@ async def main():
                     camera_b = await response.json()
             if camera_a["state"] != "supervising" or camera_b["state"] != "supervising":
                 raise RuntimeError("Both synthetic cameras must be supervised")
+            # The serial number read by the Go discovery names each stream.
+            for session_info, host in ((camera_a, camera_host), (camera_b, camera2_host)):
+                if session_info["stream_name"] != "netvue_sim_" + host.replace(".", "_"):
+                    raise RuntimeError(f"Stream not named after the serial number: {session_info}")
             await wait_camera_login_count(camera2_host, 1)
             await decode_rtsp_stream(camera_a["stream_name"])
             await decode_rtsp_stream(camera_b["stream_name"])
