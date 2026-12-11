@@ -218,7 +218,7 @@ tous les téléphones cochés :
 | Champ | Effet | Vide |
 |---|---|---|
 | **Caméras** | Seules ces caméras envoient des alertes | Toutes les caméras |
-| **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte |
+| **Objets** | Toute revue où Frigate voit l'un de ces objets, alerte ou simple détection ; seuls ces objets sont décrits par l'IA | Les alertes Frigate (personne ou voiture par défaut), y compris une détection promue ensuite en alerte ; l'IA décrit tous les objets suivis |
 | **De** / **À** | Alertes dans cette plage, par exemple la nuit, en heure locale ; `22:00` → `07:00` passe minuit, l'heure de fin est exclue. Donner les deux heures ou aucune | Toute la journée |
 | **Hors de ces heures, quand la maison est vide** | En dehors de la plage, alertes aussi quand aucune personne de HA n'est dans la zone Maison (localisation des téléphones ; état inconnu = maison vide, pour ne rien manquer). Exemple : plage `21:00` → `08:00` et option cochée = la nuit toujours, le jour seulement en l'absence de tous | Désactivé |
 | **Délai entre deux alertes** | Minutes sans détection du même objet, toutes caméras confondues, avant une nouvelle alerte : une personne qui passe devant le garage puis le jardin, ou qui travaille une heure au garage, donne une seule alerte, mais une voiture pendant ce temps est notifiée. Une revue part si l'un de ses objets n'a pas été vu depuis le délai | `0`, sans délai |
@@ -251,7 +251,8 @@ première qui échoue arrête tout, sans notification :
 La description IA d'une personne arrive ensuite (10 à 30 s). C'est une
 réponse JSON (voir [Descriptions par IA](#descriptions-par-ia-facultatif)) :
 seule sa phrase, `description`, est affichée, précédée de « Livraison : »
-pour une livraison ; les champs `person` et `delivery` décident :
+pour une livraison ; le verdict de l'objet (`person` pour une personne,
+voir plus bas pour un autre type) et `delivery` décident :
 
 - la phrase va toujours dans le **journal** de HA, même sans téléphone ;
 - l'alerte en attente **sonne** avec ce texte ; l'alerte déjà envoyée le
@@ -264,14 +265,14 @@ pour une livraison ; les champs `person` et `delivery` décident :
   en attente n'est **pas envoyée**, celle déjà envoyée est **retirée** des
   téléphones, et la revue ne compte plus pour le délai. Une personne que l'IA
   voit ensuite dans la même revue (même dans un objet déjà décrit), ou un
-  autre objet, la fait sonner. Rien ne va au journal. Un objet où l'IA a vu
+  autre objet choisi qui la rejoint, la fait sonner ; la description d'un
+  objet d'un autre type n'y change rien. Rien ne va au journal. Un objet où l'IA a vu
   une personne une fois n'est plus retiré, même si sa description suivante
   (fin du suivi) dit le contraire.
 - dans Frigate (Netvue Local 0.20.0 ou plus), même sans téléphone, l'objet
-  suivi où l'IA ne voit personne reçoit la **sous-étiquette** `fausse alerte`
+  suivi dont le verdict est faux reçoit la **sous-étiquette** `fausse alerte`
   (`false alarm` si HA est en anglais), visible dans **Explorer** ; une
-  description suivante qui y voit une personne la retire, et elle ne revient
-  plus. Rien n'est supprimé : un tableau de bord peut masquer les vidéos de
+  description suivante qui le voit la retire, et elle ne revient plus. Rien n'est supprimé : un tableau de bord peut masquer les vidéos de
   ces objets d'après l'étiquette, et la retirer à la main (Explorer, objet
   suivi, **Modifier la sous-étiquette**, champ vide) les fait réapparaître.
   Seuls les objets suivis sont fiables : Frigate ne recopie l'étiquette dans
@@ -287,6 +288,18 @@ rien et ne fait pas sonner de livraison ; une livraison n'est jamais retirée,
 même avec `person` faux. Une description en texte simple (fournisseur ou
 prompt sans la réponse JSON) est affichée telle quelle, sans livraison ni
 retrait.
+
+Le verdict sur un objet est le champ qui porte le nom de son type dans
+Frigate : `person` pour une personne, `car` pour une voiture. Netvue Local
+(0.21.0 ou plus) lit ce type dans les messages `frigate/events`, car la
+description ne le donne pas, et met ces champs dans la réponse des objets
+choisis (voir [Descriptions par IA](#descriptions-par-ia-facultatif)). Un objet
+sans ce champ dans la réponse n'a pas de verdict : sa phrase est affichée, il
+n'est ni retiré ni étiqueté. Son type n'est inconnu que si HA ou Netvue Local
+redémarre entre le dernier message de Frigate sur l'objet et sa description
+(quelques secondes) ; il n'a alors pas de verdict non plus, même une fausse
+personne. Une alerte de personnes n'est décidée que par ses personnes, quoi
+que l'IA dise de ses autres objets, et même si l'un d'eux n'est jamais décrit.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
 (« Caméra hors ligne »), à toute heure, puis son retour, sans son ; une seule
@@ -343,10 +356,10 @@ flowchart TD
   end
 
   subgraph DS["Netvue Local : description reçue"]
-    A8 --> D1{"Type description, caméra Netvue,<br/>texte non vide ou person faux ?"}
+    A8 --> D1{"Type description, caméra Netvue,<br/>texte non vide ou verdict faux ?<br/>(verdict : champ du type de l'objet,<br/>lu dans frigate/events)"}
     D1 -- non --> S2(["Rien"])
-    D1 -- oui --> DL["Sous-étiquette de l'objet dans Frigate :<br/>fausse alerte si person faux sans personne vue,<br/>retirée si l'IA y voit ensuite une personne"]
-    D1 -- oui --> DN{"person faux ?"}
+    D1 -- oui --> DL["Sous-étiquette de l'objet dans Frigate :<br/>fausse alerte si verdict faux et objet jamais vu,<br/>retirée si l'IA le voit ensuite"]
+    D1 -- oui --> DN{"verdict faux ?"}
     DN -- oui --> DN1{"Alerte de personnes seules,<br/>aucune vue par l'IA ?"}
     DN1 -- non --> S2
     DN1 -- oui --> DN2["Attente annulée, ou notification<br/>retirée (clear_notification)<br/>ne compte plus pour le délai"]
@@ -404,12 +417,13 @@ Prérequis et limites :
 
 ### Descriptions par IA (facultatif)
 
-Frigate peut faire décrire chaque personne par une IA générative ; Netvue
-Local met alors cette description dans la notification : elle sonne avec, si
-l'alerte attendait l'IA (**Attente de la description de l'IA**), sinon elle
-remplace le texte déjà reçu (« person ») sans faire sonner une deuxième fois. La
+Frigate peut faire décrire et vérifier chaque objet choisi (option **Objets**,
+par défaut tous ceux qu'il suit) par une IA générative ; Netvue Local met
+alors cette description dans la notification : elle sonne avec, si l'alerte
+attendait l'IA (**Attente de la description de l'IA**), sinon elle remplace le
+texte déjà reçu (« person ») sans faire sonner une deuxième fois. La
 description arrive après quelques secondes de mouvement, une fois par
-personne. Les images envoyées à l'IA quittent
+objet. Les images envoyées à l'IA quittent
 le réseau local si le fournisseur est dans le cloud.
 
 Avec Google Gemini :
@@ -450,27 +464,9 @@ Avec Google Gemini :
        runtime_options:
          thinking_config:
            thinking_level: low
-         # Réponse JSON imposée : Netvue Local décide avec person et delivery,
-         # jamais avec la phrase.
-         response_mime_type: application/json
-         response_json_schema:
-           type: object
-           properties:
-             person:
-               type: boolean
-               description: Une vraie personne est visible.
-             delivery:
-               type: boolean
-               description: Livreur ou facteur avec colis ou courrier.
-             description:
-               type: string
-               description: Ce que fait la personne, en français.
-           required: [person, delivery, description]
-           propertyOrdering: [person, delivery, description]
    objects:
      genai:
        enabled: true
-       objects: [person]
        send_triggers:
          # À la fin du suivi : un passage court (moins de 10 images en
          # mouvement) n'est jamais décrit sans elle. Une personne qui reste est
@@ -478,54 +474,46 @@ Avec Google Gemini :
          # le premier sans faire sonner.
          tracked_object_end: true
          after_significant_updates: 10
-       object_prompts:
-         person: >-
-           Un détecteur automatique a signalé une personne sur ces images d'une
-           caméra de surveillance de maison, dans l'ordre chronologique. Il se
-           trompe parfois : reflets, brouillard, pluie, phares, voiture, tas de
-           bois, sac ou autre objet.
-
-           person : true si une vraie personne est visible sur au moins une
-           image, même floue ou blanchie par l'éclairage infrarouge de nuit ;
-           sinon false, même si une voiture ou un objet occupe l'image.
-
-           delivery : true seulement si un livreur ou un facteur apporte ou
-           dépose un colis ou du courrier : tenue, gilet ou logo de
-           transporteur, camionnette de livraison, colis déposé devant la
-           porte, courrier mis dans la boîte aux lettres. Quelqu'un de la
-           maison qui porte un carton ou charge sa voiture n'est pas une
-           livraison. En cas de doute, false.
-
-           description : une phrase courte en français (moins de 120
-           caractères) qui dit ce que fait la personne : son geste principal,
-           ce qu'elle porte ou manipule, nommé précisément s'il est
-           reconnaissable (bûches, seau, carton…), l'animal qui l'accompagne,
-           le véhicule qu'elle utilise. Dis « une personne » ou « des
-           personnes », sans deviner le genre ni décrire les vêtements. Ne
-           mentionne un élément du décor (voiture garée, serre, abri) que si
-           elle s'en sert, et rien de ce qui est absent. N'invente rien : si
-           un geste n'est pas clair, décris ce qui se voit. Si person est
-           false, dis en quelques mots ce qui a trompé le détecteur.
    ```
 
-La réponse de l'IA est un objet JSON imposé par le schéma
-(`response_json_schema`) : `person` (une vraie personne est visible),
-`delivery` (un livreur ou un facteur apporte un colis ou du courrier) et
-`description` (la phrase affichée). Netvue Local décide avec les deux
-booléens, jamais d'après la phrase ; il lui faut la version **0.19.0** ou
-plus, à installer **avant** ce réglage (une version plus ancienne afficherait
-le JSON brut). Dans **Explorer**, Frigate montre ce JSON, et la recherche par
-texte l'indexe tel quel. Son éditeur de description ne change que Frigate :
-la version 0.18.4 ne publie pas le texte modifié sur MQTT, et Netvue Local ne
-le voit pas. Les
-`runtime_options` s'appliquent à toutes les requêtes de ce fournisseur, donc
-à tout objet décrit : garder `objects.genai.objects: [person]`. Un autre objet
-(chien, voiture) répondrait sans doute `person` faux : sa description serait
-ignorée, et il recevrait la sous-étiquette `fausse alerte`, qui masquerait
-ses vidéos. Les
-résumés de revue (`review.genai`) passent par le même fournisseur (Frigate
-n'en accepte qu'un par rôle) et imposent leur propre format : les activer
-demanderait de retirer ce schéma.
+Netvue Local (**0.21.0** ou plus) règle le reste d'après l'option **Objets**
+des alertes : les objets choisis, ou tous ceux que Frigate suit sur les
+caméras Netvue si aucun n'est choisi. À chaque chargement de l'intégration, à
+chaque démarrage de Frigate et dès que l'option **Objets** change, il écrit
+dans Frigate, seulement si quelque chose change :
+
+- `objects.genai.objects` : ces objets, seuls décrits par l'IA ;
+- `response_mime_type` et `response_json_schema` du fournisseur : une réponse
+  JSON avec un booléen obligatoire par objet, du nom de son type (`person`,
+  `car`, `dog`, `cat`…), puis `delivery` (un livreur ou un facteur apporte un
+  colis ou du courrier) et `description` (la phrase affichée) ;
+- `objects.genai.prompt` : un seul prompt, où Frigate met le type de l'objet
+  décrit à la place de `{label}`, avec une ligne par objet qui définit son
+  booléen. Les règles de la personne (pièges de nuit, livraison, style de la
+  phrase) sont celles du prompt réglé sur les caméras réelles (texte dans
+  `custom_components/netvue_local/frigate.py`). Les `object_prompts`, que
+  Frigate préférerait, sont supprimés.
+
+Frigate applique ces réglages sans redémarrer (vérifié sur un Frigate 0.18.4
+jetable, en écoutant ce qu'il publie à ses processus : fournisseur rechargé
+avec le nouveau schéma, caméras recevant les nouveaux objets et le nouveau
+prompt). Ce sont des réglages globaux : une caméra qui fixe elle-même
+`objects.genai.objects`, `prompt` ou `object_prompts` garde ses valeurs.
+Modifier ces champs à la main ne sert à rien, Netvue Local les rétablit ; un
+refus de Frigate est signalé dans le journal HA.
+
+Netvue Local ne règle qu'un fournisseur Gemini au rôle `descriptions` (la
+réponse JSON est une option de Gemini), et seulement si une caméra Netvue a
+`objects.genai.enabled`. Si ce fournisseur sert aussi le chat (rôle `chat`)
+ou si une caméra a des résumés de revue (`review.genai`), il le laisse tel
+quel et le signale dans le journal HA : la réponse JSON les casserait.
+
+Netvue Local décide avec les booléens, jamais d'après la phrase. Dans
+**Explorer**, Frigate montre la réponse JSON, et la recherche par texte
+l'indexe telle quelle. Son éditeur de description ne change que Frigate : la
+version 0.18.4 ne publie pas le texte modifié sur MQTT, et Netvue Local ne le
+voit pas. Seul le prompt des personnes a été réglé et validé sur les caméras
+réelles ; les lignes des autres objets n'ont pas été essayées avec Gemini.
 
 Le flux HD n'améliore pas nettement les descriptions : Frigate découpe la
 personne dans les images de détection, et c'est le flou de mouvement, pas la
@@ -569,14 +557,18 @@ puis, après le redémarrage, remettre `reindex: false`. La recherche se fait
 dans **Explorer**. Le modèle (jina-clip-v1, téléchargé au premier démarrage)
 occupe environ 1,5 Go de mémoire.
 
-Chaque personne coûte une requête, de l'ordre d'un dixième de centime avec
-`gemini-3.5-flash-lite`. Quand Google est surchargé (erreur 503), Frigate
+Chaque objet décrit coûte une requête, de l'ordre d'un dixième de centime
+avec `gemini-3.5-flash-lite`. **Objets** vide fait décrire tous les objets
+suivis (personne, voiture, chien et chat sur une caméra ajoutée par Netvue
+Local) : une requête par voiture qui se gare ou chat qui passe. N'y choisir
+que la personne limite les descriptions aux personnes, mais aussi les
+alertes. Quand Google est surchargé (erreur 503), Frigate
 réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte
 part à la fin de l'attente, sans elle. Les descriptions apparaissent aussi dans Frigate
 (**Explorer**).
 
 **Livraisons** : une réponse avec `delivery` vrai (un livreur ou un facteur
-apporte ou dépose un colis ou du courrier, selon le prompt de `person`) fait
+apporte ou dépose un colis ou du courrier, selon le prompt) fait
 sonner les téléphones (voir [l'ordre des vérifications](#ordre-des-vérifications)).
 
 ## Mesures et limites

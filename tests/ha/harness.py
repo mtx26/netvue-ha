@@ -206,8 +206,10 @@ class FakeFrigate:
     def __init__(self) -> None:
         self.config = {"cameras": {}, "go2rtc": {}}
         self.requests: list[tuple[str, str, dict | None, dict]] = []
+        self.cache_bypass: list[str | None] = []  # X-Cache-Bypass of each request
         self.status = 200
         self.failures = 0  # next requests answered HTTP 500, as Frigate starting
+        self.refusals = 0  # next changes answered HTTP 400, as a configuration Frigate refuses
         self.hold: asyncio.Event | None = None  # answers wait for it once received
         self.port = _free_port()
         self._runner: web.AppRunner | None = None
@@ -229,6 +231,7 @@ class FakeFrigate:
         body = await request.json() if request.can_read_body else None
         self.requests.append((request.method, request.match_info["path"], body,
                               dict(request.query)))
+        self.cache_bypass.append(request.headers.get("X-Cache-Bypass"))
         if self.hold is not None:
             await self.hold.wait()
         if self.failures:
@@ -236,6 +239,9 @@ class FakeFrigate:
             return web.Response(status=500)
         if self.status != 200:
             return web.Response(status=self.status)
+        if self.refusals and request.method != "GET":
+            self.refusals -= 1
+            return web.Response(status=400)
         if request.method == "GET":
             return web.json_response(self.config)
         return web.json_response({"success": True})

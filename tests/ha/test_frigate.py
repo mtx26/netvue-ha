@@ -10,7 +10,7 @@ from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from custom_components.netvue_local import frigate
 from custom_components.netvue_local.alerts import alert_notification
 from custom_components.netvue_local.frigate import (
-    async_add_to_frigate, async_set_sub_label, async_sync_names)
+    async_add_to_frigate, async_set_sub_label, async_sync_frigate)
 from harness import STREAM_NAME, HassTestCase
 from test_alerts import review
 from test_integration import _translated
@@ -114,18 +114,18 @@ class FrigateTests(HassTestCase):
         # Frigate announces itself before its API answers.
         self.frigate.failures = 2
         with patch.object(frigate, "STARTUP_RETRY_DELAY", 0):
-            await async_sync_names(self.hass, cam.entry)
+            await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
         self.assertEqual(alert_notification(self.hass, cam.entry, review("porte"))["title"], "Entrée")
         # A camera Frigate no longer reads keeps its name.
         self.frigate.config = {"cameras": {}, "go2rtc": {}}
-        await async_sync_names(self.hass, cam.entry)
+        await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "porte")
         # A Frigate that never answers keeps the names, and says so.
         self.frigate.failures = frigate.STARTUP_ATTEMPTS
         with (patch.object(frigate, "STARTUP_RETRY_DELAY", 0),
               self.assertLogs("custom_components.netvue_local", "WARNING") as logs):
-            await async_sync_names(self.hass, cam.entry)
+            await async_sync_frigate(self.hass, cam.entry)
         self.assertIn("not checked", logs.output[0])
         self.assertEqual(self.frigate.failures, 0)
 
@@ -141,7 +141,7 @@ class FrigateTests(HassTestCase):
         cam = await self.create_entry(name="Entrée")
         await self.create_entry(host="192.168.10.3", name="Garage")
         self.frigate.requests.clear()
-        await async_sync_names(self.hass, cam.entry)
+        await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(self.changes(), [])
 
         def renamed(name):
@@ -152,7 +152,7 @@ class FrigateTests(HassTestCase):
         self.hass.config_entries.async_update_subentry(
             cam.entry, cam.entry.subentries[cam.id], title="Porte")
         await self.hass.async_block_till_done()
-        await async_sync_names(self.hass, cam.entry)
+        await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(self.changes(), [renamed("Porte")])
         self.frigate.config["cameras"]["entree"]["friendly_name"] = "Porte"
         # Renamed on its device page: at once.
@@ -171,7 +171,7 @@ class FrigateTests(HassTestCase):
         self.assertEqual(self.frigate.requests, [])
         # Found by a go2rtc stream alone: no camera to rename.
         self.frigate.config = {"cameras": {}, "go2rtc": {"streams": {"entree": [STREAM_URL]}}}
-        await async_sync_names(self.hass, cam.entry)
+        await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(self.changes(), [])
 
     async def test_cameras_are_added_one_after_the_other_with_one_frigate_reload(self):
@@ -276,6 +276,151 @@ class FrigateTests(HassTestCase):
         self.assertTrue(cam.entry.subentries[cam.id].data["frigate_offered"])
         self.assertIsNone(self.refused(cam))
 
+    def ai_config(self, track: list[str], schema: dict, objects: list[str], prompt: str,
+                  provider: str = "gemini", roles: tuple[str, ...] = ("descriptions",),
+                  described: bool = True, summarized: bool = False, **genai) -> dict:
+        """Frigate's configuration with the AI describing objects of the camera "entree"
+        (as /api/config shows it, the global settings merged in each camera)."""
+        return {
+            "cameras": {"entree": {"friendly_name": "Entrée", "ffmpeg": {"inputs": [
+                {"path": f"{STREAM_URL}_sd", "roles": ["detect"]}]},
+                "objects": {"track": track, "genai": {"enabled": described}},
+                "review": {"genai": {"enabled": summarized}}}},
+            "go2rtc": {},
+            "genai": {"gemini": {"provider": provider, "roles": list(roles), "runtime_options": {
+                "thinking_config": {"thinking_level": "low"},
+                "response_mime_type": "application/json", "response_json_schema": schema}}},
+            "objects": {"genai": {"enabled": described, "objects": objects, "prompt": prompt,
+                                  "object_prompts": {}, **genai}},
+        }
+
+    async def test_frigate_ai_checks_the_alert_objects_or_all_those_it_tracks(self):
+        def schema(labels, descriptions="La phrase demandée, en français.", **gone):
+            fields = [*labels, "delivery", "description"]
+            return {"type": "object", "properties": {
+                **{label: {"type": "boolean", "description": verdict}
+                   for label, verdict in labels.items()},
+                "delivery": {"type": "boolean",
+                             "description": "Livreur ou facteur avec colis ou courrier."},
+                "description": {"type": "string", "description": descriptions},
+                **gone}, "required": fields, "propertyOrdering": fields}
+
+        def calls(labels, prompt, sent=None, **settings):
+            return [
+                ("PUT", "config/set", {"requires_restart": 0, "update_topic": "config/genai",
+                                       "config_data": {"genai": {"gemini": {"runtime_options": {
+                                           "response_mime_type": "application/json",
+                                           "response_json_schema": sent or schema(labels),
+                                       }}}}}, {}),
+                # The cameras get their whole objects settings: Frigate 0.18.4
+                # publishes nothing for "object_genai" from its API.
+                ("PUT", "config/set", {"requires_restart": 0,
+                                       "update_topic": "config/cameras/*/objects",
+                                       "config_data": {"objects": {"genai": {
+                                           "objects": list(labels), "prompt": prompt,
+                                           **settings}}}}, {}),
+            ]
+
+        def prompt():
+            return self.changes()[1][2]["config_data"]["objects"]["genai"]["prompt"]
+
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        person = {"person": "Une vraie personne est visible."}
+        both = {**person, "car": "Une vraie voiture est visible."}
+        # As set up by hand before (docs/frigate.md): people alone, with their prompt.
+        by_hand = schema(person, "Ce que fait la personne, en français.")
+        by_hand["title"] = "Verdict"
+        by_hand["properties"]["description"]["maxLength"] = 120
+        self.frigate.config = self.ai_config(["person", "car"], by_hand, ["person"],
+                                             "Frigate's default",
+                                             object_prompts={"person": "Le prompt v5."})
+        self.frigate.requests.clear()
+        # No object chosen for the alerts: every object Frigate tracks.
+        await async_sync_frigate(self.hass, cam.entry)
+        both_prompt = prompt()
+        # config/set merges dictionaries: the keys set by hand go, at any depth.
+        sent = schema(both)
+        sent["title"] = None
+        sent["properties"]["description"]["maxLength"] = None
+        self.assertEqual(self.changes(), calls(both, both_prompt, sent, object_prompts=None))
+        # Frigate's nginx caches its GET answers 5 s: Netvue Local reads what it wrote.
+        self.assertEqual(set(self.frigate.cache_bypass), {"1"})
+        lines = both_prompt.split("\n")
+        # Frigate puts the described object's label in place of {label}.
+        self.assertTrue(lines[0].startswith("Un détecteur automatique a signalé : {label}, "))
+        self.assertEqual(lines[1:3], [
+            "person : true si une vraie personne est visible sur au moins une image, même "
+            "floue ou blanchie par l'éclairage infrarouge de nuit ; sinon false, même si une "
+            "voiture, un tas de bois, un sac ou un autre objet occupe l'image.",
+            "car : true si une vraie voiture est visible sur au moins une image, même floue ou "
+            "blanchie par l'éclairage infrarouge de nuit ; sinon false."])
+        self.assertTrue(lines[3].startswith("delivery : true seulement si un livreur"))
+        self.assertIn("Pour une personne : son geste principal", lines[4])
+        self.assertTrue(lines[4].endswith("Si le champ de l'objet signalé ({label}) est false, "
+                                          "dis en quelques mots ce qui a trompé le détecteur."))
+
+        # The objects chosen for the alerts: the car's verdict goes.
+        self.frigate.config = self.ai_config(["person", "car"], schema(both), ["person", "car"],
+                                             both_prompt)
+        self.hass.config_entries.async_update_entry(cam.entry, options={"alert_objects": ["person"]})
+        await self.hass.async_block_till_done()
+        self.frigate.requests.clear()
+        await async_sync_frigate(self.hass, cam.entry)
+        person_prompt = prompt()
+        self.assertEqual(self.changes(), calls(person, person_prompt, schema(person, car=None)))
+        self.assertNotIn("car :", person_prompt)
+
+        # Frigate already has them: nothing written.
+        self.frigate.config = self.ai_config(["person", "car"], schema(person), ["person"],
+                                             person_prompt)
+        self.frigate.requests.clear()
+        await async_sync_frigate(self.hass, cam.entry)
+        self.assertEqual(self.changes(), [])
+
+        # Another label: no advice for people, and its braces kept from Frigate's formatting.
+        self.hass.config_entries.async_update_entry(cam.entry, options={"alert_objects": ["a{b}"]})
+        await self.hass.async_block_till_done()
+        self.frigate.requests.clear()
+        await async_sync_frigate(self.hass, cam.entry)
+        other_prompt = prompt()
+        self.assertNotIn("Pour une personne", other_prompt)
+        self.assertIn("a{{b}} : true si un vrai objet « a{{b}} » est visible", other_prompt)
+        self.assertEqual(other_prompt.format(label="a{b}").split("\n")[1][:8], "a{b} : t")
+
+    async def test_frigate_ai_is_left_alone_without_a_gemini_describing_objects(self):
+        await self.add_frigate_entry()
+        cam = await self.create_entry(name="Entrée")
+        for config in (self.ai_config(["person"], {}, [], "", roles=("embeddings",)),
+                       self.ai_config(["person"], {}, [], "", provider="openai"),
+                       # Objects not described: nothing to check.
+                       self.ai_config(["person"], {}, [], "", described=False),
+                       # Frigate 0.17: one provider, its settings at the top.
+                       {**self.ai_config(["person"], {}, [], ""), "genai": {
+                           "provider": "gemini", "api_key": None, "roles": None}},
+                       {"cameras": {}, "go2rtc": {}}):
+            self.frigate.config = config
+            self.frigate.requests.clear()
+            await async_sync_frigate(self.hass, cam.entry)
+            self.assertEqual(self.changes(), [])
+        # Its JSON answer would break Frigate's chat and review summaries: said.
+        for config in (self.ai_config(["person"], {}, [], "", roles=("descriptions", "chat")),
+                       self.ai_config(["person"], {}, [], "", summarized=True)):
+            self.frigate.config = config
+            self.frigate.requests.clear()
+            with self.assertLogs(frigate.__name__, "WARNING") as logs:
+                await async_sync_frigate(self.hass, cam.entry)
+            self.assertIn("chat or review summaries", logs.output[-1])
+            self.assertEqual(self.changes(), [])
+        # Refused by Frigate: said, nothing else written.
+        self.frigate.config = self.ai_config(["person"], {}, [], "")
+        self.frigate.refusals = 1
+        self.frigate.requests.clear()
+        with self.assertLogs(frigate.__name__, "WARNING") as logs:
+            await async_sync_frigate(self.hass, cam.entry)
+        self.assertIn("AI", logs.output[-1])
+        self.assertEqual([path for _, path, body, _ in self.changes()], ["config/set"])
+
     async def test_without_enabled_frigate_nothing_is_requested(self):
         frigate = await self.add_frigate_entry()
         await self.hass.config_entries.async_set_disabled_by(
@@ -330,7 +475,7 @@ class FrigateTests(HassTestCase):
         await self.hass.config_entries.async_reload(cam.entry.entry_id)
         await self.hass.async_block_till_done()
         self.assertEqual(self.frigate.requests, [])  # offered: not added again
-        await async_sync_names(self.hass, cam.entry)
+        await async_sync_frigate(self.hass, cam.entry)
         self.assertEqual(cam.entry.subentries[cam.id].data["frigate_camera"], "entree")
         # Frigate showed "Entree"; it now shows the name in Home Assistant.
         self.assertEqual(self.changes(), [("PUT", "config/set", {"requires_restart": 0, "config_data": {

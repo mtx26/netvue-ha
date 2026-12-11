@@ -6,12 +6,14 @@ every phone (Home Assistant Companion app) chosen there, with the snapshot
 served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
 the camera, and replaces the text of the object's notification. A person's
-alert can wait for its description. The AI answers in JSON (docs/frigate.md):
-when it sees no person, the alert is not sent, or withdrawn; a delivery rings
-even when its alert was held back. Touching a notification opens the chosen
-page, or the alert's clip. Frigate keeps the AI's verdict, phones or not: an
-object it sees no person in gets a sub label (FALSE_ALERT_LABELS), removed if
-a later description sees one, so that a dashboard can hide its clips.
+alert can wait for its description. The AI answers in JSON (docs/frigate.md),
+its verdict on an object in the field named after the object's label (Frigate
+publishes the labels apart): when it sees none of an alert's people, the alert
+is not sent, or withdrawn; a delivery rings even when its alert was held back.
+Touching a notification opens the chosen page, or the alert's clip. Frigate
+keeps the AI's verdict, phones or not: an object the AI does not see gets a sub
+label (FALSE_ALERT_LABELS), removed if a later description sees it, so that a
+dashboard can hide its clips.
 A camera whose stream stays down is notified too, then its return.
 """
 
@@ -30,17 +32,17 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util, slugify
 
-from .const import DOMAIN
+from .const import CONF_ALERT_OBJECTS, DOMAIN
 from .coordinator import camera_name
-from .frigate import async_set_sub_label, async_sync_names, frigate_name
+from .frigate import async_set_sub_label, async_sync_frigate, frigate_name
 
 _LOGGER = logging.getLogger(__name__)
 
 # Bridge option: notify services of the phones, e.g. "mobile_app_iphone".
 CONF_ALERT_PHONES = "alert_phones"
-# Bridge options filtering the alerts; empty or absent means no filter.
+# Bridge options filtering the alerts, with CONF_ALERT_OBJECTS; empty or absent
+# means no filter.
 CONF_ALERT_CAMERAS = "alert_cameras"  # camera subentry ids
-CONF_ALERT_OBJECTS = "alert_objects"  # Frigate labels, of any review severity
 CONF_ALERT_START = "alert_start"  # "HH:MM:SS", local time
 CONF_ALERT_END = "alert_end"
 # Outside the hours, alerts are sent too while nobody is home.
@@ -59,6 +61,7 @@ CARD_QUERY = ("?advanced-camera-card-action.camera_select=camera.{camera}"
 # shortcut: Frigate's default MQTT topic prefix; read it from the Frigate
 # integration if someone changes it.
 REVIEWS_TOPIC = "frigate/reviews"
+EVENTS_TOPIC = "frigate/events"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
 AVAILABLE_TOPIC = "frigate/available"
 # A camera down this long is notified; a reconnection usually takes less.
@@ -69,13 +72,14 @@ OFFLINE_MESSAGES = {
 }
 # Starts a delivery's text: it may ring outside the hours, and its phrase need not say why.
 DELIVERY_LABELS = {"en": "Delivery: ", "fr": "Livraison : "}
-# Frigate sub label of an object the AI sees no person in; a dashboard filters on it.
+# Frigate sub label of an object the AI does not see; a dashboard filters on it.
 FALSE_ALERT_LABELS = {"en": "false alarm", "fr": "fausse alerte"}
 # Outages of the cameras, kept while Home Assistant runs: reloading the entry
 # neither notifies one again nor forgets to notify its end.
 OFFLINE_DATA = f"{DOMAIN}_offline"
-# Reviews remembered for the delay and the descriptions, and described objects;
-# enough for those in progress at once.
+# Reviews remembered for the delay and the descriptions, described objects, and
+# labels of the objects of every Frigate camera, by arrival; enough for those in
+# progress at once.
 REMEMBERED = 100
 
 
@@ -120,9 +124,12 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         return
 
     reviews: dict[str, _Review] = {}  # by notification tag (review id), oldest first
-    # Described objects by Frigate id, oldest first: whether the AI saw a person in
-    # one of their descriptions.
-    person_seen: dict[str, bool] = {}
+    # Labels of the Frigate objects by id, oldest first, from Frigate's messages
+    # about them: its descriptions do not carry them.
+    labels: dict[str, str] = {}
+    # Described objects by Frigate id, oldest first: whether the AI saw them in one
+    # of their descriptions.
+    object_seen: dict[str, bool] = {}
     # Frigate gets the sub labels in the order of the descriptions.
     labelling = asyncio.Lock()
 
@@ -184,35 +191,48 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         send(review, notification)
 
     @callback
+    def object_received(message: mqtt.ReceiveMessage) -> None:
+        try:
+            after = json.loads(message.payload)["after"]
+            labels[str(after["id"])] = str(after["label"])
+        except (ValueError, KeyError, TypeError):
+            return
+        if len(labels) > REMEMBERED:
+            del labels[next(iter(labels))]
+
+    @callback
     def description_received(message: mqtt.ReceiveMessage) -> None:
         try:
             update = json.loads(message.payload)
-            description, person, delivery = read_description(str(update["description"]))
             object_id = str(update["id"])
+            description, seen, delivery = read_description(str(update["description"]),
+                                                           labels.get(object_id))
             camera = netvue_cameras(entry).get(update.get("camera"))
         except (ValueError, KeyError, TypeError, AttributeError):
             return
-        if update.get("type") != "description" or camera is None or (person and not description):
+        if update.get("type") != "description" or camera is None or (seen and not description):
             return
         camera_id, subentry = camera
-        before = person_seen.get(object_id)
-        if (before is None and not person) or (before is False and person):
-            sub_label = "" if person else _in_language(hass, FALSE_ALERT_LABELS)
+        before = object_seen.get(object_id)
+        if (before is None and not seen) or (before is False and seen):
+            sub_label = "" if seen else _in_language(hass, FALSE_ALERT_LABELS)
             entry.async_create_background_task(
                 hass, label(object_id, sub_label), f"{DOMAIN}_sub_label")
-        # A person the AI saw once stays, for the label and the alerts.
-        person_seen[object_id] = bool(before) or person
-        if len(person_seen) > REMEMBERED:
-            del person_seen[next(iter(person_seen))]
+        # An object the AI saw once stays, for the label and the alerts.
+        object_seen[object_id] = bool(before) or seen
+        if len(object_seen) > REMEMBERED:
+            del object_seen[next(iter(object_seen))]
         tag = next((tag for tag, review in reversed(reviews.items())
                     if object_id in review.objects), object_id)
         review = reviews.get(tag)
-        if not person:
+        if not seen:
             if review is None:
                 return
-            # A false alert only if it shows people alone, and the AI never saw one in any.
-            if review.people_only and not any(person_seen.get(shown, True)
-                                              for shown in review.objects):
+            # A false alert only if it shows people alone, and the AI saw none of them
+            # (an object of unknown label may be one).
+            if review.people_only and not any(
+                    object_seen.get(shown, True) for shown in review.objects
+                    if labels.get(shown, "person") == "person"):
                 review.false, review.seen = True, None
                 if not review.stop_waiting() and review.rang:
                     review.rang = False
@@ -223,6 +243,9 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         logbook.async_log_entry(hass, camera_name(hass, entry, camera_id, subentry.title),
                                 description, DOMAIN,
                                 _camera_entity(hass, entry, camera_id))
+        # Only its people decide an alert of people alone.
+        if review is not None and review.people_only and labels.get(object_id, "person") != "person":
+            return
         if review is not None:
             review.false = False
         if not entry.options.get(CONF_ALERT_PHONES):
@@ -247,11 +270,22 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     @callback
     def frigate_available(message: mqtt.ReceiveMessage) -> None:
         # Renaming a camera in Frigate restarts it; the retained message also
-        # covers a rename while Home Assistant was stopped.
+        # covers a rename while Home Assistant was stopped, and each load of the
+        # entry.
         if message.payload == "online":
             # In the background: unloading the entry cancels its retries.
-            entry.async_create_background_task(hass, async_sync_names(hass, entry),
-                                               f"{DOMAIN}_frigate_names")
+            entry.async_create_background_task(hass, async_sync_frigate(hass, entry),
+                                               f"{DOMAIN}_frigate_sync")
+
+    chosen = entry.options.get(CONF_ALERT_OBJECTS)
+
+    async def options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+        # Saved without reloading the entry: the objects Frigate's AI checks follow.
+        nonlocal chosen
+        if (objects := entry.options.get(CONF_ALERT_OBJECTS)) != chosen:
+            chosen = objects
+            entry.async_create_background_task(hass, async_sync_frigate(hass, entry),
+                                               f"{DOMAIN}_frigate_sync")
 
     @callback
     def cancel_waits() -> None:
@@ -259,8 +293,10 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
             review.stop_waiting()
 
     entry.async_on_unload(cancel_waits)
+    entry.async_on_unload(entry.add_update_listener(options_updated))
     entry.async_on_unload(await mqtt.async_subscribe(hass, AVAILABLE_TOPIC, frigate_available))
     entry.async_on_unload(await mqtt.async_subscribe(hass, REVIEWS_TOPIC, review_received))
+    entry.async_on_unload(await mqtt.async_subscribe(hass, EVENTS_TOPIC, object_received))
     entry.async_on_unload(
         await mqtt.async_subscribe(hass, DESCRIPTIONS_TOPIC, description_received))
 
@@ -331,11 +367,13 @@ def in_alert_hours(options: dict, now: time) -> bool:
     return start <= now < end if start < end else (now >= start or now < end)
 
 
-def read_description(raw: str) -> tuple[str, bool, bool]:
-    """Text, person seen and delivery of a Frigate description: Gemini's JSON answer
+def read_description(raw: str, label: str | None) -> tuple[str, bool, bool]:
+    """Text, object seen and delivery of a Frigate description: Gemini's JSON answer
     (docs/frigate.md), else plain text with neither flag.
 
-    Only real booleans count: a doubt never withdraws an alert nor rings for a
+    The verdict on the object is the field named after its label ("person" for a
+    person); without it, or for an unknown label, the object counts as seen. Only
+    real booleans count: a doubt never withdraws an alert nor rings for a
     delivery, and a delivery is never withdrawn.
     """
     try:
@@ -345,7 +383,7 @@ def read_description(raw: str) -> tuple[str, bool, bool]:
     if not isinstance(answer, dict) or not isinstance(answer.get("description"), str):
         return raw.strip(), True, False
     delivery = answer.get("delivery") is True
-    return answer["description"].strip(), answer.get("person") is not False or delivery, delivery
+    return answer["description"].strip(), answer.get(label) is not False or delivery, delivery
 
 
 def nobody_home(hass: HomeAssistant) -> bool:

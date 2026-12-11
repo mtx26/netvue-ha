@@ -10,8 +10,14 @@ kept to match Frigate's alerts, and found again by its bridge stream each time
 Frigate starts, in case the camera was renamed there. Frigate shows each camera it reads
 under its name in Home Assistant (its friendly name): the Frigate name, which its
 recordings and entities use, stays. A camera Frigate refuses has a repair until
-it is offered: the user must act. The alerts give Frigate the AI's verdict on
-an object as its sub label; nothing else is changed in Frigate.
+it is offered: the user must act.
+
+Frigate's AI checks the objects chosen for the alerts, else all those Frigate
+tracks on the Netvue cameras: they are described with Netvue Local's prompt, and
+each one's verdict is required in the JSON answer of the Gemini provider of the
+descriptions. These AI settings are Frigate's global ones. The alerts give
+Frigate the AI's verdict on an object as its sub label. Nothing else is changed
+in Frigate.
 """
 
 import asyncio
@@ -26,7 +32,7 @@ from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
 
-from .const import CONF_STREAM_NAME, DOMAIN
+from .const import CONF_ALERT_OBJECTS, CONF_STREAM_NAME, DOMAIN
 from .coordinator import camera_name
 from .rtsp import stream_url_from_name
 
@@ -61,6 +67,42 @@ def frigate_name(camera: ConfigSubentry) -> str:
 
 # Objects Frigate tracks on the cameras it gets, offered for the phone alerts.
 TRACKED_OBJECTS = ["person", "car", "dog", "cat"]
+# The AI's JSON answer (docs/frigate.md): first, for each object it checks, a
+# boolean field named after the object's label, its verdict (alerts.py).
+AI_FIELDS = {
+    "delivery": {"type": "boolean", "description": "Livreur ou facteur avec colis ou courrier."},
+    "description": {"type": "string", "description": "La phrase demandée, en français."},
+}
+# The AI's prompt (objects.genai.prompt), tuned on the real cameras for people
+# (findings/phase76-ia-sortie-structuree.md). Frigate puts the described
+# object's label in place of {label}: other braces must be doubled.
+PROMPT_START = (
+    "Un détecteur automatique a signalé : {label}, sur ces images d'une caméra de "
+    "surveillance de maison, dans l'ordre chronologique. Il se trompe parfois : reflets, "
+    "brouillard, pluie, phares ou autre objet.")
+# Each object checked has a line, its verdict.
+OBJECT_NAMES = {"person": "une vraie personne", "car": "une vraie voiture",
+                "dog": "un vrai chien", "cat": "un vrai chat"}
+PROMPT_VERDICT = ("{label} : true si {name} est visible sur au moins une image, même floue ou "
+                  "blanchie par l'éclairage infrarouge de nuit ; sinon false{end}.")
+PERSON_VERDICT_END = (", même si une voiture, un tas de bois, un sac ou un autre objet "
+                      "occupe l'image")
+PROMPT_DELIVERY = (
+    "delivery : true seulement si un livreur ou un facteur apporte ou dépose un colis ou du "
+    "courrier : tenue, gilet ou logo de transporteur, camionnette de livraison, colis déposé "
+    "devant la porte, courrier mis dans la boîte aux lettres. Quelqu'un de la maison qui "
+    "porte un carton ou charge sa voiture n'est pas une livraison. En cas de doute, false.")
+PROMPT_DESCRIPTION = ("description : une phrase courte en français (moins de 120 caractères) "
+                      "qui dit ce que fait l'objet signalé.")
+PROMPT_PERSON_DESCRIPTION = (
+    "Pour une personne : son geste principal, ce qu'elle porte ou manipule, nommé précisément "
+    "s'il est reconnaissable (bûches, seau, carton…), l'animal qui l'accompagne, le véhicule "
+    "qu'elle utilise. Dis « une personne » ou « des personnes », sans deviner le genre ni "
+    "décrire les vêtements. Ne mentionne un élément du décor (voiture garée, serre, abri) "
+    "que si elle s'en sert, et rien de ce qui est absent.")
+PROMPT_END = ("N'invente rien : si un geste n'est pas clair, décris ce qui se voit. Si le champ "
+              "de l'objet signalé ({label}) est false, dis en quelques mots ce qui a trompé "
+              "le détecteur.")
 # The camera's clock (top left) and logo (top right) change the image every
 # second; without masks, Frigate takes them for motion.
 MOTION_MASKS = {
@@ -211,9 +253,10 @@ async def _async_add_camera(
     return True
 
 
-async def async_sync_names(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_sync_frigate(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Find each camera offered to Frigate again by its bridge stream, under a new name
-    or one not stored yet, then show it in Frigate under its name in Home Assistant."""
+    or one not stored yet, then show it in Frigate under its name in Home Assistant,
+    and give Frigate's AI the objects to check."""
     if (frigate := _frigate_entry(hass)) is None:
         return
     request = _requester(hass, frigate)
@@ -224,7 +267,7 @@ async def async_sync_names(hass: HomeAssistant, entry: ConfigEntry) -> None:
             break
         except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
             if attempt == STARTUP_ATTEMPTS:
-                _LOGGER.warning("Frigate's camera names were not checked (%s)", exc)
+                _LOGGER.warning("Frigate's camera names and AI were not checked (%s)", exc)
                 return
             await asyncio.sleep(STARTUP_RETRY_DELAY)
     names = {}
@@ -244,15 +287,97 @@ async def async_sync_names(hass: HomeAssistant, entry: ConfigEntry) -> None:
         shown = settings.get("friendly_name") or reading.replace("_", " ").title()
         if (name := camera_name(hass, entry, camera.subentry_id, camera.title)) != shown:
             names[reading] = {"friendly_name": name}
-    if not names:
-        return
+    if names:
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                # Applied at once, without restarting Frigate.
+                await request("PUT", "config/set", json={
+                    "requires_restart": 0, "config_data": {"cameras": names}})
+        except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
+            _LOGGER.warning("Frigate did not take the cameras' new names (%s)", exc)
     try:
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            # Applied at once, without restarting Frigate.
-            await request("PUT", "config/set", json={
-                "requires_restart": 0, "config_data": {"cameras": names}})
+        for update in _ai_updates(entry, config):
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                # Applied at once: Frigate reloads its AI provider, then the cameras'
+                # objects to describe.
+                await request("PUT", "config/set", json=update)
     except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
-        _LOGGER.warning("Frigate did not take the cameras' new names (%s)", exc)
+        _LOGGER.warning("Frigate's AI did not take the objects to check (%s)", exc)
+
+
+def _ai_updates(entry: ConfigEntry, config: dict) -> list[dict]:
+    """The config/set calls giving Frigate's AI the objects to check, with Netvue
+    Local's prompt in place of any other; none if it has them, if no Netvue camera
+    has its objects described, or without a Gemini provider for the descriptions
+    alone (the JSON answer is a Gemini option, applied to all its requests)."""
+    # Frigate 0.17 has a single provider, not one per name.
+    name, provider = next(((name, provider) for name, provider in (config.get("genai") or {}).items()
+                           if isinstance(provider, dict)
+                           and "descriptions" in (provider.get("roles") or [])), (None, {}))
+    cameras = config.get("cameras") or {}
+    netvue = [cameras[frigate_name(camera)] for camera in entry.subentries.values()
+              if frigate_name(camera) in cameras]
+    labels = entry.options.get(CONF_ALERT_OBJECTS) or list(dict.fromkeys(
+        label for camera in netvue for label in camera.get("objects", {}).get("track", [])))
+    if provider.get("provider") != "gemini" or not labels or not any(
+            camera.get("objects", {}).get("genai", {}).get("enabled") for camera in netvue):
+        return []
+    if "chat" in provider["roles"] or any(
+            camera.get("review", {}).get("genai", {}).get("enabled") for camera in cameras.values()):
+        _LOGGER.warning("Frigate's AI is left as it is: its Gemini provider for the descriptions "
+                        "also serves Frigate's chat or review summaries, which its JSON answer "
+                        "would break")
+        return []
+    fields = [*labels, *AI_FIELDS]
+    schema = {"type": "object", "properties": {**{label: {
+        "type": "boolean", "description": f"{_object_name(label).capitalize()} est visible."}
+        for label in labels}, **AI_FIELDS}, "required": fields, "propertyOrdering": fields}
+    prompt = _prompt(labels)
+    options = provider.get("runtime_options") or {}
+    genai = (config.get("objects") or {}).get("genai") or {}
+    updates = []
+    if options.get("response_json_schema") != schema or (
+            options.get("response_mime_type") != "application/json"):
+        updates.append({"requires_restart": 0, "update_topic": "config/genai", "config_data": {
+            "genai": {name: {"runtime_options": {
+                "response_mime_type": "application/json",
+                "response_json_schema": _replacing(options.get("response_json_schema"), schema),
+            }}}}})
+    if (genai.get("objects"), genai.get("prompt")) != (labels, prompt) or genai.get(
+            "object_prompts"):
+        settings = {"objects": labels, "prompt": prompt}
+        if genai.get("object_prompts"):
+            # Frigate would take an object's own prompt instead.
+            settings["object_prompts"] = None
+        # Frigate 0.18.4 publishes nothing to the cameras for "object_genai" from its
+        # API: they get their whole objects settings, as Frigate's own editor does.
+        updates.append({"requires_restart": 0, "update_topic": "config/cameras/*/objects",
+                        "config_data": {"objects": {"genai": settings}}})
+    return updates
+
+
+def _replacing(before: object, after: dict) -> dict:
+    """after, with None for each key of before it lacks, at any depth: config/set
+    merges dictionaries, and None removes a key."""
+    if not isinstance(before, dict):
+        return after
+    return {**{key: None for key in before if key not in after},
+            **{key: _replacing(before.get(key), value) if isinstance(value, dict) else value
+               for key, value in after.items()}}
+
+
+def _object_name(label: str) -> str:
+    return OBJECT_NAMES.get(label) or f"un vrai objet « {label} »"
+
+
+def _prompt(labels: list[str]) -> str:
+    """The AI's prompt for the objects checked, in the order of their fields."""
+    verdicts = [PROMPT_VERDICT.format(
+        label=label, name=_object_name(label), end=PERSON_VERDICT_END if label == "person" else ""
+    ).replace("{", "{{").replace("}", "}}") for label in labels]
+    description = [PROMPT_DESCRIPTION,
+                   *([PROMPT_PERSON_DESCRIPTION] if "person" in labels else []), PROMPT_END]
+    return "\n".join([PROMPT_START, *verdicts, PROMPT_DELIVERY, " ".join(description)])
 
 
 async def async_set_sub_label(hass: HomeAssistant, object_id: str, sub_label: str) -> None:
@@ -279,7 +404,7 @@ def async_listen_renames(hass: HomeAssistant, entry: ConfigEntry) -> CALLBACK_TY
                 and any((DOMAIN, camera_id) in device.identifiers
                         for camera_id in entry.subentries)):
             entry.async_create_background_task(
-                hass, async_sync_names(hass, entry), f"{DOMAIN}_frigate_names")
+                hass, async_sync_frigate(hass, entry), f"{DOMAIN}_frigate_sync")
 
     return hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, device_updated)
 
@@ -297,7 +422,10 @@ def _requester(hass: HomeAssistant, frigate: ConfigEntry) -> Callable[..., Await
     session = async_get_clientsession(hass)
 
     async def request(method: str, path: str, **kwargs) -> dict:
-        async with session.request(method, f"{url}/api/{path}", **kwargs) as response:
+        # Frigate's nginx keeps its GET answers 5 s: the configuration read must be
+        # the one Netvue Local just wrote.
+        async with session.request(method, f"{url}/api/{path}",
+                                   headers={"X-Cache-Bypass": "1"}, **kwargs) as response:
             if response.status != 200:
                 raise FrigateError(f"{method} /api/{path}: HTTP {response.status}",
                                    response.status)

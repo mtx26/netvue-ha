@@ -185,7 +185,7 @@
         "data_description": {
           "alert_phones": "Leave empty to send no notification.",
           "alert_cameras": "Leave empty for all cameras.",
-          "alert_objects": "Leave empty for Frigate's alerts (a person or a car by default). Chosen objects are sent even when Frigate only lists them as detections, if Frigate tracks them. Another Frigate label, such as package with Frigate+, can be typed in.",
+          "alert_objects": "Leave empty for Frigate's alerts (a person or a car by default). Chosen objects are sent even when Frigate only lists them as detections, if Frigate tracks them. Another Frigate label, such as package with Frigate+, can be typed in. With a Gemini AI describing objects in Frigate, it describes and checks the chosen objects, or all those Frigate tracks if none is chosen: Netvue Local sets its prompt and answer.",
           "alert_start": "With the end time, alerts are sent in this range, e.g. the night (local time, it may span midnight). Leave both empty for all day.",
           "alert_end": "End of the range, excluded.",
           "alert_away": "Outside the range, alerts are also sent while no person of Home Assistant is in the home zone (from the phones' location).",

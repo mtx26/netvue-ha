@@ -18,3 +18,6 @@ QUALITY_SD = "sd"
 CONF_TURN_KEY_ID = "turn_key_id"
 CONF_TURN_API_TOKEN = "turn_api_token"
 UPDATE_INTERVAL = 30
+# Bridge option: Frigate labels alerted, of any review severity, and checked by
+# Frigate's AI; empty or absent means no filter.
+CONF_ALERT_OBJECTS = "alert_objects"

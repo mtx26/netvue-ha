@@ -26,9 +26,10 @@ def review(camera="garage", severity="alert", kind="new", before=None, review_id
 
 
 def describe(object_id: str, description: str, person: bool = True, delivery: bool = False,
-             camera: str = "garage") -> str:
+             camera: str = "garage", **verdicts: bool) -> str:
     """A Frigate description message carrying Gemini's JSON answer (docs/frigate.md)."""
-    answer = json.dumps({"person": person, "delivery": delivery, "description": description})
+    answer = json.dumps({"person": person, "delivery": delivery, **verdicts,
+                         "description": description})
     return json.dumps({"type": "description", "id": object_id, "description": answer,
                        "camera": camera})
 
@@ -38,6 +39,7 @@ class AlertsTests(HassTestCase):
         await super().asyncSetUp()
         self.sent: list[tuple[str, dict]] = []
         self.listeners: list[tuple[str, object]] = []
+        self.tracked: set[str] = set()
 
         async def subscribe(_hass, topic, listener):
             self.listeners.append((topic, listener))
@@ -79,10 +81,23 @@ class AlertsTests(HassTestCase):
         return selector
 
     async def receive(self, payload: str, topic: str = "frigate/reviews") -> None:
+        if topic == "frigate/tracked_object_update" and payload.startswith("{"):
+            # Frigate publishes an object before describing it: a person, unless
+            # tracked here (or added to self.tracked to leave its label unknown).
+            update = json.loads(payload)
+            if (object_id := update.get("id")) is not None and object_id not in self.tracked:
+                await self.track(object_id, camera=update.get("camera", "garage"))
         for subscribed, listener in self.listeners:
             if subscribed == topic:
                 listener(SimpleNamespace(payload=payload))
         await self.hass.async_block_till_done()
+
+    async def track(self, object_id: str, label: str = "person", camera: str = "garage") -> None:
+        """Frigate's message about a new tracked object."""
+        self.tracked.add(object_id)
+        state = {"id": object_id, "camera": camera, "label": label}
+        await self.receive(json.dumps({"type": "new", "before": state, "after": state}),
+                           "frigate/events")
 
     async def test_an_alert_of_a_netvue_camera_reaches_every_chosen_phone(self):
         await self.create_entry(name="Garage")
@@ -144,7 +159,7 @@ class AlertsTests(HassTestCase):
 
     async def test_frigate_starting_checks_the_camera_names_again(self):
         cam = await self.create_entry(name="Garage")
-        with patch.object(alerts, "async_sync_names", AsyncMock()) as follow:
+        with patch.object(alerts, "async_sync_frigate", AsyncMock()) as follow:
             await self.receive("offline", "frigate/available")
             follow.assert_not_called()
             await self.receive("online", "frigate/available")
@@ -316,6 +331,56 @@ class AlertsTests(HassTestCase):
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(withdrawn[-1]["data"], {"tag": "two people again"})
         self.assertEqual(len(withdrawn), 2)
+
+    async def test_a_person_alert_is_decided_by_its_people_alone(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_objects=["person"])
+        for review_id, person, car in (("described car", "a", "b"), ("parked car", "c", "d")):
+            await self.receive(review(review_id=review_id, detections=[person, car],
+                                      objects=["person", "car"]))
+            await self.track(car, label="car")
+        for payload in (
+            # The car's description leaves the alert alone, before and after the
+            # verdict on its person.
+            describe("b", "Une voiture garée.", person=False),
+            describe("a", "Du brouillard.", person=False),
+            describe("b", "La voiture part.", person=False),
+            # A car never described does not keep the alert either.
+            describe("c", "Du brouillard.", person=False),
+        ):
+            await self.receive(payload, "frigate/tracked_object_update")
+        self.assertEqual([(sent["data"]["tag"], sent["message"]) for _, sent in self.sent], [
+            ("described car", "person, car"), ("parked car", "person, car"),
+            ("described car", "clear_notification"), ("parked car", "clear_notification")])
+
+    async def test_another_object_described_does_not_end_the_wait_for_the_ai(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine], alert_objects=["person"], alert_ai_wait=30)
+        with patch.object(alerts, "async_call_later", return_value=Mock()):
+            await self.receive(review(detections=["a", "b"], objects=["person", "car"]))
+            await self.track("b", label="car")
+            await self.receive(describe("b", "Une voiture garée.", person=False),
+                               "frigate/tracked_object_update")
+            self.assertEqual(self.sent, [])
+            await self.receive(describe("a", "Une personne ouvre le portail."),
+                               "frigate/tracked_object_update")
+        self.assertEqual([sent["message"] for _, sent in self.sent],
+                         ["Une personne ouvre le portail."])
+
+    async def test_the_description_of_an_object_other_than_a_person_replaces_its_alert_text(self):
+        # The JSON schema holds for every object described: a car's answer says
+        # whether a person is there, which tells nothing about the car.
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(review_id="car", detections=["c"], objects=["car"]))
+        await self.track("c", label="car")
+        await self.receive(describe("c", "Une voiture se gare.", person=False),
+                           "frigate/tracked_object_update")
+        alert, described = (sent for _, sent in self.sent)
+        self.assertEqual(described["message"], "Une voiture se gare.")
 
     async def test_an_answer_without_a_phrase_still_withdraws_its_alert(self):
         await self.create_entry(name="Garage")
@@ -498,6 +563,34 @@ class AlertsTests(HassTestCase):
             ("POST", "events/c/sub_label", {"subLabel": "fausse alerte"}),
         ])
 
+    async def test_frigate_labels_an_object_by_the_verdict_named_after_its_label(self):
+        await self.create_entry(name="Garage")
+        await self.start_frigate()
+        await self.add_frigate_entry()
+        logged = []
+        self.hass.bus.async_listen("logbook_entry",
+                                   lambda event: logged.append(event.data["message"]))
+        for payload in ("not json", json.dumps(["a"]), json.dumps({"type": "new"}),
+                        json.dumps({"type": "new", "after": None})):
+            await self.receive(payload, "frigate/events")
+        await self.track("parked", label="car")
+        await self.track("reflection", label="car")
+        # Tracked before Home Assistant started, and described before Frigate's
+        # next message about it: its label is unknown.
+        self.tracked.add("restarted")
+        for payload in (
+            describe("parked", "Une voiture garée.", person=False),
+            describe("reflection", "Un reflet sur la vitre.", person=False, car=False),
+            describe("restarted", "Du brouillard.", person=False),
+        ):
+            await self.receive(payload, "frigate/tracked_object_update")
+            await self.hass.async_block_till_done(wait_background_tasks=True)
+
+        self.assertEqual([request[:3] for request in self.frigate.requests], [
+            ("POST", "events/reflection/sub_label", {"subLabel": "false alarm"}),
+        ])
+        self.assertEqual(logged, ["Une voiture garée.", "Du brouillard."])
+
     async def test_frigate_gets_the_labels_of_an_object_in_the_order_of_its_descriptions(self):
         await self.create_entry(name="Garage")
         await self.start_frigate()
@@ -643,10 +736,24 @@ class AlertsTests(HassTestCase):
             result["flow_id"], {"alert_start": "22:00:00", "alert_end": "07:00:00"})
         self.assertEqual(result["type"], "create_entry")
 
+    async def test_saving_other_objects_sets_frigate_ai_at_once(self):
+        await self.create_entry(name="Garage")
+        await self.start_frigate()
+        await self.add_frigate_entry()
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertEqual(self.frigate.requests, [])
+        # Saved without reloading the entry: the alerts waiting for the AI go on.
+        await self.choose_phones([mine], alert_objects=["person", "car"])
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertEqual([request[:2] for request in self.frigate.requests], [("GET", "config")])
+
     async def test_unloading_the_bridge_stops_listening(self):
         await self.create_entry(name="Garage")
         self.assertEqual([topic for topic, _ in self.listeners],
-                         ["frigate/available", "frigate/reviews", "frigate/tracked_object_update"])
+                         ["frigate/available", "frigate/reviews", "frigate/events",
+                          "frigate/tracked_object_update"])
         await self.hass.config_entries.async_unload(self.bridge_entry.entry_id)
         self.assertEqual(self.listeners, [])
 
@@ -767,7 +874,18 @@ class AlertNotificationTests(HassTestCase):
             ("  ", ("", True, False)),
         ):
             with self.subTest(raw=raw):
-                self.assertEqual(read_description(raw), expected)
+                self.assertEqual(read_description(raw, "person"), expected)
+        # The verdict on an object is the field named after its label; none without it.
+        for raw, label, expected in (
+            ('{"person": false, "car": false, "description": "Un reflet."}', "car",
+             ("Un reflet.", False, False)),
+            ('{"person": false, "delivery": false, "description": "Une voiture."}', "car",
+             ("Une voiture.", True, False)),
+            ('{"person": false, "description": "Du brouillard."}', None,
+             ("Du brouillard.", True, False)),
+        ):
+            with self.subTest(raw=raw, label=label):
+                self.assertEqual(read_description(raw, label), expected)
 
     async def test_an_alert_without_objects_or_detections_still_notifies(self):
         camera = await self.create_entry(name="Garage")

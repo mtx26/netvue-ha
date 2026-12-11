@@ -20,13 +20,13 @@ from homeassistant.helpers.selector import (
 )
 
 from .alerts import (
-    CONF_ALERT_AI_WAIT, CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END, CONF_ALERT_OBJECTS,
+    CONF_ALERT_AI_WAIT, CONF_ALERT_AWAY, CONF_ALERT_CAMERAS, CONF_ALERT_DELAY, CONF_ALERT_END,
     ALERT_URL_CLIP, CONF_ALERT_PHONES, CONF_ALERT_START, CONF_ALERT_URL, available_phones,
 )
 from .bridge_api import BridgeError, async_discover_cameras, async_get_status, async_set_turn
 from .const import (
-    BRIDGE_TITLE, CONF_HOST, CONF_QUALITY, CONF_SERIAL, CONF_STREAM_NAME, CONF_TURN_API_TOKEN,
-    CONF_TURN_KEY_ID, DOMAIN, QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
+    BRIDGE_TITLE, CONF_ALERT_OBJECTS, CONF_HOST, CONF_QUALITY, CONF_SERIAL, CONF_STREAM_NAME,
+    CONF_TURN_API_TOKEN, CONF_TURN_KEY_ID, DOMAIN, QUALITY_HD, QUALITY_SD, SUBENTRY_CAMERA,
 )
 from .frigate import TRACKED_OBJECTS
 from .rtsp import stream_name_for_host, stream_name_for_serial, validate_host

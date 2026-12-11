@@ -185,7 +185,7 @@
         "data_description": {
           "alert_phones": "Laisser vide pour n'envoyer aucune notification.",
           "alert_cameras": "Laisser vide pour toutes les caméras.",
-          "alert_objects": "Laisser vide pour les alertes de Frigate (une personne ou une voiture par défaut). Les objets choisis sont envoyés même quand Frigate ne les classe qu'en détection, s'il les suit. Un autre nom d'objet Frigate, comme package avec Frigate+, peut être saisi.",
+          "alert_objects": "Laisser vide pour les alertes de Frigate (une personne ou une voiture par défaut). Les objets choisis sont envoyés même quand Frigate ne les classe qu'en détection, s'il les suit. Un autre nom d'objet Frigate, comme package avec Frigate+, peut être saisi. Si une IA Gemini décrit les objets dans Frigate, elle décrit et vérifie les objets choisis, ou tous ceux que Frigate suit si aucun n'est choisi : Netvue Local règle son prompt et sa réponse.",
           "alert_start": "Avec l'heure de fin, les alertes sont envoyées dans cette plage, par exemple la nuit (heure locale, elle peut passer minuit). Laisser les deux vides pour toute la journée.",
           "alert_end": "Fin de la plage, exclue.",
           "alert_away": "En dehors de la plage, les alertes sont aussi envoyées quand aucune personne de Home Assistant n'est dans la zone Maison (d'après la localisation des téléphones).",

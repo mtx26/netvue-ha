@@ -167,3 +167,93 @@ Local.
   exclue retirés, page complétée par les événements suivants. Un clip affiché
   avant le verdict de l'IA reste visible jusqu'au rafraîchissement suivant.
 - **Reste** : validation réelle (release 0.20.0 publiée).
+
+## Suite : verdict selon le type d'objet, IA réglée depuis HA (0.21.0)
+
+Demande : l'étiquette doit rester juste si d'autres objets (voiture, chien)
+sont suivis et décrits, et l'IA doit suivre la sélection d'objets faite dans
+HA, sans réglage à la main dans Frigate. Le schéma JSON de Gemini est fixé au
+niveau du fournisseur : en 0.20.0, une voiture décrite répondait `person`
+faux, était étiquetée `fausse alerte`, sa phrase ignorée, et comptait comme
+une personne non vue.
+
+- **Verdict = champ du nom du type** (`person`, `car`…), absent → pas de
+  verdict (phrase affichée, ni retrait ni étiquette). Écarté : un champ
+  générique « l'objet est vraiment là », qui changeait le format des
+  personnes.
+- **Type lu dans `frigate/events`** : le message de description de Frigate
+  0.18.4 ne porte que `type`, `id`, `description` et `camera` (vérifié dans
+  `frigate/comms/dispatcher.py`) ; Frigate publie l'objet avant de le faire
+  décrire. Mémoire des 100 derniers types, toutes caméras (production : au
+  plus 20 objets en 5 min). Type inconnu seulement si HA redémarre entre le
+  dernier message sur l'objet et sa description : pas de verdict, même pour
+  une fausse personne (écart assumé avec 0.20.0).
+- **Alertes de personnes décidées par leurs personnes seules** : la
+  description d'un autre objet ne les fait ni sonner, ni sortir de l'attente,
+  ni revenir après un retrait ; une voiture jamais décrite ne garde plus une
+  alerte dont la personne est fausse (changement voulu).
+- **IA réglée par Netvue Local** (décisions de Matis) : objets = option
+  **Objets** des alertes, vide = tous ceux que Frigate suit sur les caméras
+  Netvue ; `objects.genai.objects`, booléens obligatoires du
+  `response_json_schema` et **un seul prompt** `objects.genai.prompt` (avec
+  `{label}`, une ligne par objet, règles de la personne reprises du prompt
+  v5, pièges « voiture, tas de bois, sac » dans la seule ligne `person`) ;
+  `object_prompts` supprimés, Frigate les préférant. Écrit à chaque
+  chargement, à chaque démarrage de Frigate et dès que l'option **Objets**
+  change (l'enregistrement des options ne recharge pas l'entrée : écouteur
+  limité à cette option), seulement si différent.
+- **Gardes** : rien n'est écrit sans fournisseur Gemini au rôle
+  `descriptions` (format 0.17 à fournisseur unique compris) ni sans caméra
+  Netvue à `objects.genai.enabled` ; un fournisseur qui sert aussi le chat,
+  ou une caméra à `review.genai`, est laissé tel quel avec un avertissement,
+  la réponse JSON les casserait.
+- **Frigate 0.18.4, vérifié dans son code puis sur un Frigate jetable hors
+  réseau, en écoutant son canal interne** (`ConfigSubscriber("config/")`) :
+  `config/set` avec `update_topic: config/genai` recharge le fournisseur
+  (nouveau `required` reçu) ; `config/cameras/*/object_genai` ne publie
+  rien (`CameraConfig` n'a pas cet attribut), d'où
+  `config/cameras/*/objects`, qui envoie à chaque caméra son `ObjectConfig`
+  avec les nouveaux objets, `object_prompts` vide et le nouveau prompt ; sans
+  redémarrage. Une liste est remplacée, un dictionnaire fusionné, une valeur
+  vide supprime la clé (une clé absente ferait échouer l'appel) : toute clé
+  lue dans l'ancien schéma et absente du nouveau est supprimée, à toute
+  profondeur. Sans cela, une clé ajoutée à la main dans une propriété (cas
+  trouvé sur le Frigate jetable) faisait réécrire le schéma à chaque
+  synchronisation. Frigate formate le prompt (`format(**event)`) : accolades
+  doublées dans un type saisi. nginx garde les `GET /api` 5 s en cache :
+  Netvue Local envoie `X-Cache-Bypass` pour lire ce qu'il vient d'écrire.
+- **Revues indépendantes**, corrigées : la phrase d'une voiture refaisait
+  sonner une alerte de personnes retirée ou terminait son attente
+  (bloquant) ; topic `object_genai` sans effet sur les caméras (bloquant) ;
+  options enregistrées sans synchronisation ; gardes chat, résumés de revue
+  et objets non décrits ; lectures périmées du cache ; formulations de la
+  doc, de la roadmap et des commentaires.
+- **Tests** : verdict d'une voiture avec ou sans champ, type inconnu,
+  messages `frigate/events` mal formés, alertes de personnes avec une voiture
+  décrite ou jamais décrite, attente non terminée par une voiture ; réglages
+  de l'IA (sélection ou objets suivis, retrait d'un objet et des clés
+  ajoutées à la main, rien si déjà réglé, accolades, en-tête de cache,
+  écriture dès l'enregistrement de l'option **Objets**, fournisseur absent,
+  non Gemini, au format 0.17 ou partagé avec le chat ou les résumés,
+  objets non décrits, refus de Frigate). Prompt des personnes : ligne
+  `delivery` et règles de la phrase identiques au prompt v5 de la
+  production ; pièges « voiture, tas de bois, sac » passés de
+  l'introduction à la ligne `person` ; introduction (`{label}`), consigne
+  d'ouverture de la phrase et dernière phrase (`({label})` au lieu de
+  `person`) reformulées pour tous les objets. Écart calculé hors ligne sur
+  la config de production : ces trois reformulations, la description du
+  champ `description` du schéma, `object_prompts` supprimés.
+- **Prompt 0.21.0 rejoué avec Gemini** (prompt et schéma générés par le
+  code, images reconstituées comme en phase 76, une requête à la fois) :
+  sur les 13 passages réels du 11/12 depuis 14:11 (2 vraies personnes, 11
+  fausses détections), verdicts identiques 13 fois sur 13 à ceux du v5 en
+  production, tous justes ; livraison du 09/12, `delivery` vrai 6 fois sur
+  6 (3 envois en début de suivi, 3 en fin), comme le v5. Phrases
+  équivalentes ; une plus juste (deux personnes, que le v5 comptait pour
+  une). Latence médiane 2,1 s.
+- **État** : testé hors ligne et sur Frigate 0.18.4 jetable (deux
+  sélections, seconde synchronisation sans écriture) ; non publié.
+  **Reste** : release 0.21.0, puis validation réelle ; lignes des objets
+  autres que la personne jamais essayées avec Gemini. Au premier chargement,
+  la production verra son schéma, son prompt et ses `object_prompts`
+  réécrits.
