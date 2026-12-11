@@ -157,7 +157,8 @@ chaque seconde, et Frigate les prendrait pour du mouvement.
 Sans zone, tout ce que voit la caméra peut donner une alerte : une voiture
 dans la rue, un voisin, une voiture garée redétectée chaque fois qu'on passe
 devant. Dans Frigate, **Paramètres > Masques et zones**, dessiner une zone sur
-le terrain seulement, puis la rendre obligatoire pour les alertes :
+le terrain seulement, puis la rendre obligatoire pour les alertes, les
+détections, les captures et les descriptions de l'IA :
 
 ```yaml
 cameras:
@@ -168,10 +169,20 @@ cameras:
     review:
       alerts:
         required_zones: [terrain]
+      detections:
+        required_zones: [terrain]
+    snapshots:
+      required_zones: [terrain]
+    objects:
+      genai:
+        required_zones: [terrain]
 ```
 
-Un objet hors des zones devient une simple détection, que Netvue Local ne
-notifie pas (sauf objets choisis). Une zone peut ne compter que certains
+Une zone ne limite pas la détection : Frigate suit les objets dans toute
+l'image. Avec les seules alertes limitées, un passant dans la rue devient une
+détection, avec une capture et un appel à l'IA pour sa description.
+Avec les quatre réglages, il n'apparaît plus que dans **Explorer** ; Netvue
+Local ne notifie de toute façon que les alertes (sauf objets choisis). Une zone peut ne compter que certains
 objets (`objects: [car]`) : par exemple une zone au portail pour les
 voitures, que les voitures garées n'atteignent pas, et une zone sur la cour
 pour les personnes. Frigate refuse une zone du même nom qu'une caméra.
