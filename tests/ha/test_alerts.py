@@ -11,7 +11,8 @@ from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import ServiceCall
 
 from custom_components.netvue_local import alerts
-from custom_components.netvue_local.alerts import alert_notification, in_alert_hours
+from custom_components.netvue_local.alerts import (
+    alert_notification, in_alert_hours, read_description)
 from harness import HassTestCase
 
 
@@ -23,9 +24,12 @@ def review(camera="garage", severity="alert", kind="new", before=None, review_id
     }})
 
 
-def describe(object_id: str, description: str) -> str:
-    return json.dumps({"type": "description", "id": object_id, "description": description,
-                       "camera": "garage"})
+def describe(object_id: str, description: str, person: bool = True, delivery: bool = False,
+             camera: str = "garage") -> str:
+    """A Frigate description message carrying Gemini's JSON answer (docs/frigate.md)."""
+    answer = json.dumps({"person": person, "delivery": delivery, "description": description})
+    return json.dumps({"type": "description", "id": object_id, "description": answer,
+                       "camera": camera})
 
 
 class AlertsTests(HassTestCase):
@@ -230,14 +234,14 @@ class AlertsTests(HassTestCase):
         noon = datetime(2026, 12, 9, 12, tzinfo=alerts.dt_util.get_default_time_zone())
         with patch.object(alerts.dt_util, "now", return_value=noon):
             await self.receive(review(detections=["a"]))
-        for payload in (describe("a", "Livraison : un livreur dépose un colis."),
-                        describe("a", "Livraison : le livreur repart."),
+        for payload in (describe("a", "Un livreur dépose un colis.", delivery=True),
+                        describe("a", "Le livreur repart.", delivery=True),
                         describe("b", "Une personne passe.")):
             await self.receive(payload, "frigate/tracked_object_update")
 
         delivery, again = (sent for _, sent in self.sent)
         self.assertEqual(delivery, {"title": "Garage",
-                                    "message": "Livraison : un livreur dépose un colis.",
+                                    "message": "Un livreur dépose un colis.",
                                     "data": {"group": "frigate-garage", "tag": "a",
                                              "image": "/api/frigate/notifications/a/snapshot.jpg",
                                              "url": "/api/frigate/notifications/a/garage/clip.mp4",
@@ -253,24 +257,22 @@ class AlertsTests(HassTestCase):
         await self.choose_phones([mine], alert_delay=10, alert_cameras=[jardin.id])
         await self.receive(review(camera="jardin", review_id="first", detections=["a"]))
         await self.receive(review(camera="jardin", review_id="held", detections=["b"]))
-        await self.receive(json.dumps({"type": "description", "id": "c", "camera": "garage",
-                                       "description": "Livraison : un colis au garage."}),
+        await self.receive(describe("c", "Un colis au garage.", delivery=True),
                            "frigate/tracked_object_update")
-        await self.receive(json.dumps({"type": "description", "id": "b", "camera": "jardin",
-                                       "description": "Livraison : un colis au jardin."}),
+        await self.receive(describe("b", "Un colis au jardin.", delivery=True, camera="jardin"),
                            "frigate/tracked_object_update")
         self.assertEqual([(sent["data"]["tag"], sent["message"]) for _, sent in self.sent],
-                         [("first", "person"), ("held", "Livraison : un colis au jardin.")])
+                         [("first", "person"), ("held", "Un colis au jardin.")])
 
     async def test_a_delivery_rings_again_on_its_sent_alert(self):
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
         await self.choose_phones([mine])
         await self.receive(review(detections=["a"]))
-        await self.receive(describe("a", "Livraison : un colis devant la porte."),
+        await self.receive(describe("a", "Un colis devant la porte.", delivery=True),
                            "frigate/tracked_object_update")
         alert, delivery = (sent for _, sent in self.sent)
-        self.assertEqual(delivery, {**alert, "message": "Livraison : un colis devant la porte."})
+        self.assertEqual(delivery, {**alert, "message": "Un colis devant la porte."})
 
     async def test_an_alert_whose_person_the_ai_does_not_see_is_withdrawn(self):
         await self.create_entry(name="Garage")
@@ -286,21 +288,24 @@ class AlertsTests(HassTestCase):
         await self.receive(review(review_id="car joined", detections=["g"]))
         await self.receive(review(review_id="car joined", kind="update", detections=["g", "h"],
                                   objects=["person", "car"]))
-        for payload in (describe("a", "Aucune personne."), describe("b", "Aucune personne"),
+        for payload in (describe("a", "Du brouillard.", person=False),
+                        describe("b", "Du brouillard.", person=False),
                         describe("c", "Une personne ouvre le portail."),
-                        describe("d", "Aucune personne"), describe("e", "Aucune personne"),
-                        describe("g", "Aucune personne"),
-                        describe("f", "Aucune personne ne porte de colis.")):
+                        describe("d", "Du brouillard.", person=False),
+                        # Without a text, the answer still withdraws.
+                        describe("e", "", person=False),
+                        describe("g", "Du brouillard.", person=False),
+                        describe("f", "Une personne passe.")):
             await self.receive(payload, "frigate/tracked_object_update")
 
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(withdrawn, [{"message": "clear_notification", "data": {"tag": "nobody"}}])
         self.assertEqual([entry["message"] for entry in logged],
-                         ["Une personne ouvre le portail.", "Aucune personne ne porte de colis."])
+                         ["Une personne ouvre le portail.", "Une personne passe."])
 
         await self.receive(review(review_id="two people again", detections=["i", "j"]))
         for object_id in ("i", "j"):
-            await self.receive(describe(object_id, "Aucune personne"),
+            await self.receive(describe(object_id, "Du brouillard.", person=False),
                                "frigate/tracked_object_update")
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(withdrawn[-1]["data"], {"tag": "two people again"})
@@ -329,7 +334,7 @@ class AlertsTests(HassTestCase):
             await self.receive(review(review_id="car joined", kind="update",
                                       detections=["d", "e2"], objects=["person", "car"]))
             for payload in (describe("a", "Une personne ouvre le portail."),
-                            describe("b", "Aucune personne")):
+                            describe("b", "Du brouillard.", person=False)):
                 await self.receive(payload, "frigate/tracked_object_update")
             timers[2][0](None)  # the AI did not describe "silent" in time
             await self.hass.async_block_till_done()
@@ -368,8 +373,10 @@ class AlertsTests(HassTestCase):
         with patch.object(alerts, "async_call_later", return_value=Mock()):
             await self.receive(review(review_id="parked car", detections=["a", "b"],
                                       objects=["person", "car"]))
-            await self.receive(describe("a", "Aucune personne"), "frigate/tracked_object_update")
-            await self.receive(describe("b", "Aucune personne"), "frigate/tracked_object_update")
+            await self.receive(describe("a", "Une voiture garée.", person=False),
+                               "frigate/tracked_object_update")
+            await self.receive(describe("b", "Une voiture garée.", person=False),
+                               "frigate/tracked_object_update")
         self.assertEqual(self.sent, [])
 
     async def test_an_alert_the_ai_found_false_does_not_hold_the_next_ones_back(self):
@@ -378,7 +385,8 @@ class AlertsTests(HassTestCase):
         await self.choose_phones([mine], alert_delay=10, alert_ai_wait=30)
         with patch.object(alerts, "async_call_later", return_value=Mock()):
             await self.receive(review(review_id="fog", detections=["a"]))
-            await self.receive(describe("a", "Aucune personne"), "frigate/tracked_object_update")
+            await self.receive(describe("a", "Du brouillard.", person=False),
+                               "frigate/tracked_object_update")
             await self.receive(review(review_id="fog", kind="update", detections=["a"]))
             await self.receive(review(review_id="someone", detections=["b"]))
             await self.receive(describe("b", "Un homme traverse la cour."),
@@ -391,7 +399,7 @@ class AlertsTests(HassTestCase):
             later = alerts.dt_util.utcnow() + timedelta(minutes=11)
             with patch.object(alerts.dt_util, "utcnow", return_value=later):
                 await self.receive(review(review_id="smoke", detections=["d"]))
-                await self.receive(describe("d", "Aucune personne"),
+                await self.receive(describe("d", "De la fumée.", person=False),
                                    "frigate/tracked_object_update")
                 await self.receive(review(review_id="smoke", kind="update",
                                           detections=["d", "e"], objects=["person", "car"]))
@@ -400,6 +408,39 @@ class AlertsTests(HassTestCase):
                          [("someone", "Un homme traverse la cour."),
                           ("fog", "Un livreur dépose un carton."),
                           ("smoke", "person")])
+
+    async def test_a_description_in_plain_text_is_shown_without_flags(self):
+        # Edited by hand in Frigate, or from a provider without the JSON answer.
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(detections=["a"]))
+        for object_id, text in (("a", "Aucune personne"), ("b", "Livraison : un colis.")):
+            await self.receive(json.dumps({"type": "description", "id": object_id,
+                                           "description": text, "camera": "garage"}),
+                               "frigate/tracked_object_update")
+
+        alert, described = (sent for _, sent in self.sent)
+        self.assertEqual(described, {**alert, "message": "Aucune personne", "data": {
+            **alert["data"], "alert_once": True, "push": {"interruption-level": "passive"}}})
+
+    async def test_an_object_the_ai_then_sees_a_person_in_no_longer_counts_as_nobody(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(review_id="r", detections=["a"]))
+        # Its second description (end of tracking) sees the person the first missed.
+        await self.receive(describe("a", "Du brouillard.", person=False),
+                           "frigate/tracked_object_update")
+        await self.receive(describe("a", "Une personne ouvre le portail."),
+                           "frigate/tracked_object_update")
+        await self.receive(review(review_id="r", kind="update", detections=["a", "b"]))
+        await self.receive(describe("b", "Du brouillard.", person=False),
+                           "frigate/tracked_object_update")
+
+        withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
+        self.assertEqual(len(withdrawn), 1)
+        self.assertEqual(self.sent[-1][1]["message"], "Une personne ouvre le portail.")
 
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")
@@ -486,8 +527,7 @@ class AlertsTests(HassTestCase):
         self.hass.bus.async_listen("logbook_entry", lambda event: logged.append(event.data))
         # No phone chosen: the logbook keeps the descriptions anyway.
         for camera in ("garage", "someone_else"):
-            await self.receive(json.dumps({"type": "description", "id": "a", "camera": camera,
-                                           "description": "Une personne sonne."}),
+            await self.receive(describe("a", "Une personne sonne.", camera=camera),
                                "frigate/tracked_object_update")
         self.assertEqual(logged, [{"name": "Garage", "message": "Une personne sonne.",
                                    "domain": "netvue_local", "entity_id": "camera.garage_netvue"}])
@@ -627,6 +667,35 @@ class AlertNotificationTests(HassTestCase):
         ):
             with self.subTest(options=options, now=now):
                 self.assertEqual(in_alert_hours(options, now), expected)
+
+    async def test_read_description(self):
+        for raw, expected in (
+            ('{"person": true, "delivery": false, "description": " Une personne sonne. "}',
+             ("Une personne sonne.", True, False)),
+            ('{"person": false, "delivery": false, "description": "Du brouillard."}',
+             ("Du brouillard.", False, False)),
+            ('{"person": true, "delivery": true, "description": "Un livreur dépose un colis."}',
+             ("Un livreur dépose un colis.", True, True)),
+            # Contradictory: a delivery is never withdrawn.
+            ('{"person": false, "delivery": true, "description": "Un colis."}',
+             ("Un colis.", True, True)),
+            # Only real booleans count: a doubt never withdraws nor rings.
+            ('{"person": "false", "delivery": "true", "description": "x"}', ("x", True, False)),
+            ('{"person": 0, "delivery": 1, "description": "x"}', ("x", True, False)),
+            ('{"person": null, "description": "x"}', ("x", True, False)),
+            ('{"description": "x"}', ("x", True, False)),
+            ('{"person": false, "description": ""}', ("", False, False)),
+            # Not the answer (plain text, edited in Frigate, other provider): shown as is.
+            ("Aucune personne", ("Aucune personne", True, False)),
+            ("Livraison : un colis.", ("Livraison : un colis.", True, False)),
+            ('{"person": false}', ('{"person": false}', True, False)),
+            ('{"person": false, "description": 3}',
+             ('{"person": false, "description": 3}', True, False)),
+            ('["a"]', ('["a"]', True, False)),
+            ("  ", ("", True, False)),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(read_description(raw), expected)
 
     async def test_an_alert_without_objects_or_detections_still_notifies(self):
         camera = await self.create_entry(name="Garage")

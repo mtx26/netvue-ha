@@ -6,8 +6,10 @@ every phone (Home Assistant Companion app) chosen there, with the snapshot
 served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
 the camera, and replaces the text of the object's notification. A person's
-alert can wait for its description; if the AI sees nobody, it is not sent, or
-withdrawn. Touching a notification opens the chosen page, or the alert's clip.
+alert can wait for its description. The AI answers in JSON (docs/frigate.md):
+when it sees no person, the alert is not sent, or withdrawn; a delivery rings
+even when its alert was held back. Touching a notification opens the chosen
+page, or the alert's clip.
 A camera whose stream stays down is notified too, then its return.
 """
 
@@ -56,10 +58,6 @@ CARD_QUERY = ("?advanced-camera-card-action.camera_select=camera.{camera}"
 REVIEWS_TOPIC = "frigate/reviews"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
 AVAILABLE_TOPIC = "frigate/available"
-# How Frigate's person prompt starts a description showing a parcel (docs/frigate.md).
-DELIVERY = "Livraison"
-# How it answers when no person is visible: the detection was a false positive.
-NOBODY = "Aucune personne"
 # A camera down this long is notified; a reconnection usually takes less.
 OFFLINE_AFTER = timedelta(minutes=5)
 OFFLINE_MESSAGES = {
@@ -174,18 +172,18 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     def description_received(message: mqtt.ReceiveMessage) -> None:
         try:
             update = json.loads(message.payload)
-            description = str(update["description"]).strip()
+            description, person, delivery = read_description(str(update["description"]))
             object_id = str(update["id"])
             camera = netvue_cameras(entry).get(update.get("camera"))
         except (ValueError, KeyError, TypeError, AttributeError):
             return
-        if update.get("type") != "description" or not description or camera is None:
+        if update.get("type") != "description" or camera is None or (person and not description):
             return
         camera_id, subentry = camera
         tag = next((tag for tag, review in reversed(reviews.items())
                     if object_id in review.objects), object_id)
         review = reviews.get(tag)
-        if description.rstrip(" .") == NOBODY:
+        if not person:
             if review is None:
                 return
             review.nobody.add(object_id)
@@ -201,9 +199,10 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
                                 _camera_entity(hass, entry, camera_id))
         if review is not None:
             review.false = False
+            review.nobody.discard(object_id)  # a later description saw the person
         if not entry.options.get(CONF_ALERT_PHONES):
             return
-        delivery = description.startswith(DELIVERY) and not (review and review.delivered)
+        delivery = delivery and not (review and review.delivered)
         if review is None or review.notification is None:
             chosen = entry.options.get(CONF_ALERT_CAMERAS)
             if not delivery or (chosen and camera_id not in chosen):
@@ -301,6 +300,23 @@ def in_alert_hours(options: dict, now: time) -> bool:
         return True
     start, end = time.fromisoformat(start), time.fromisoformat(end)
     return start <= now < end if start < end else (now >= start or now < end)
+
+
+def read_description(raw: str) -> tuple[str, bool, bool]:
+    """Text, person seen and delivery of a Frigate description: Gemini's JSON answer
+    (docs/frigate.md), else plain text with neither flag.
+
+    Only real booleans count: a doubt never withdraws an alert nor rings for a
+    delivery, and a delivery is never withdrawn.
+    """
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not isinstance(answer.get("description"), str):
+        return raw.strip(), True, False
+    delivery = answer.get("delivery") is True
+    return answer["description"].strip(), answer.get("person") is not False or delivery, delivery
 
 
 def nobody_home(hass: HomeAssistant) -> bool:
