@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/bluenviron/gortsplib/v5 v5.7.0
-	github.com/bluenviron/mediacommon/v2 v2.10.0
+	github.com/bluenviron/gortsplib/v5 v5.7.1
+	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/pion/opus v0.1.0
 	github.com/pion/rtp v1.10.6
 )
@@ -22,6 +22,6 @@ require (
 	github.com/pion/sdp/v3 v3.0.20 // indirect
 	github.com/pion/srtp/v3 v3.1.3 // indirect
 	github.com/pion/transport/v5 v5.1.4 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
