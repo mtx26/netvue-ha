@@ -3,65 +3,25 @@
 from types import MappingProxyType
 from unittest.mock import patch
 
-from aiohttp import web
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 
 from custom_components.netvue_local import frigate
 from custom_components.netvue_local.alerts import alert_notification
-from custom_components.netvue_local.frigate import async_add_to_frigate, async_sync_names
-from harness import STREAM_NAME, HassTestCase, _free_port
+from custom_components.netvue_local.frigate import (
+    async_add_to_frigate, async_set_sub_label, async_sync_names)
+from harness import STREAM_NAME, HassTestCase
 from test_alerts import review
 from test_integration import _translated
 
 STREAM_URL = f"rtsp://127.0.0.1:8554/{STREAM_NAME}"
 
 
-class FakeFrigate:
-    """The Frigate API calls of the camera wizard (Frigate 0.18)."""
-
-    def __init__(self) -> None:
-        self.config = {"cameras": {}, "go2rtc": {}}
-        self.requests: list[tuple[str, str, dict | None, dict]] = []
-        self.status = 200
-        self.failures = 0  # next requests answered HTTP 500, as Frigate starting
-        self.port = _free_port()
-        self._runner: web.AppRunner | None = None
-
-    async def start(self) -> None:
-        app = web.Application()
-        app.router.add_route("*", "/api/{path:.*}", self._handle)
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
-
-    async def stop(self) -> None:
-        """Make Frigate unreachable (connection refused)."""
-        if self._runner is not None:
-            await self._runner.cleanup()
-            self._runner = None
-
-    async def _handle(self, request):
-        body = await request.json() if request.can_read_body else None
-        self.requests.append((request.method, request.match_info["path"], body,
-                              dict(request.query)))
-        if self.failures:
-            self.failures -= 1
-            return web.Response(status=500)
-        if self.status != 200:
-            return web.Response(status=self.status)
-        if request.method == "GET":
-            return web.json_response(self.config)
-        return web.json_response({"success": True})
-
-
 class FrigateTests(HassTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
-        self.frigate = FakeFrigate()
-        await self.frigate.start()
-        self.addAsyncCleanup(self.frigate.stop)
+        await self.start_frigate()
         self.reloads = []
         schedule_reload = config_entries.ConfigEntries.async_schedule_reload
 
@@ -76,17 +36,6 @@ class FrigateTests(HassTestCase):
                               record_frigate_reload)
         reload.start()
         self.addCleanup(reload.stop)
-
-    async def add_frigate_entry(self):
-        entry = config_entries.ConfigEntry(
-            data={"url": f"http://127.0.0.1:{self.frigate.port}/"}, domain="frigate",
-            title="Frigate", version=1, minor_version=1, source="user", options={},
-            unique_id=None, discovery_keys={}, subentries_data=(),
-        )
-        # The Frigate integration is not installed here: its setup fails, its entry stays.
-        await self.hass.config_entries.async_add(entry)
-        await self.hass.async_block_till_done()
-        return entry
 
     async def remove(self, cam):
         self.hass.config_entries.async_remove_subentry(cam.entry, cam.id)
@@ -334,6 +283,26 @@ class FrigateTests(HassTestCase):
         cam = await self.create_entry()
         self.assertEqual(self.frigate.requests, [])
         self.assertIs(cam.entry.state, config_entries.ConfigEntryState.LOADED)
+
+    async def test_a_sub_label_frigate_does_not_take_is_only_logged(self):
+        await async_set_sub_label(self.hass, "a", "fausse alerte")  # Frigate not installed
+        await self.add_frigate_entry()
+        self.frigate.status = 404  # an object Frigate no longer has
+        with self.assertLogs(frigate.__name__, "WARNING") as logs:
+            await async_set_sub_label(self.hass, "a", "fausse alerte")
+            await self.frigate.stop()
+            await async_set_sub_label(self.hass, "b", "")
+        self.assertEqual(len(logs.records), 2)
+        self.assertEqual([request[:3] for request in self.frigate.requests],
+                         [("POST", "events/a/sub_label", {"subLabel": "fausse alerte"})])
+
+    async def test_an_object_id_stays_one_segment_of_the_sub_label_path(self):
+        # It comes from MQTT: it must not reach another admin route of Frigate.
+        await self.add_frigate_entry()
+        await async_set_sub_label(self.hass, "../restart?", "fausse alerte")
+        (method, path, body, query), = self.frigate.requests
+        self.assertEqual((method, path, body, query),
+                         ("POST", "events/../restart?/sub_label", {"subLabel": "fausse alerte"}, {}))
 
     async def test_a_camera_moved_to_a_new_address_keeps_its_frigate_stream(self):
         await self.add_frigate_entry()

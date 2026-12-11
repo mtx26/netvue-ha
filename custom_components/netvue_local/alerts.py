@@ -9,10 +9,13 @@ the camera, and replaces the text of the object's notification. A person's
 alert can wait for its description. The AI answers in JSON (docs/frigate.md):
 when it sees no person, the alert is not sent, or withdrawn; a delivery rings
 even when its alert was held back. Touching a notification opens the chosen
-page, or the alert's clip.
+page, or the alert's clip. Frigate keeps the AI's verdict, phones or not: an
+object it sees no person in gets a sub label (FALSE_ALERT_LABELS), removed if
+a later description sees one, so that a dashboard can hide its clips.
 A camera whose stream stays down is notified too, then its return.
 """
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 import json
@@ -29,7 +32,7 @@ from homeassistant.util import dt as dt_util, slugify
 
 from .const import DOMAIN
 from .coordinator import camera_name
-from .frigate import async_sync_names, frigate_name
+from .frigate import async_set_sub_label, async_sync_names, frigate_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,11 +69,13 @@ OFFLINE_MESSAGES = {
 }
 # Starts a delivery's text: it may ring outside the hours, and its phrase need not say why.
 DELIVERY_LABELS = {"en": "Delivery: ", "fr": "Livraison : "}
+# Frigate sub label of an object the AI sees no person in; a dashboard filters on it.
+FALSE_ALERT_LABELS = {"en": "false alarm", "fr": "fausse alerte"}
 # Outages of the cameras, kept while Home Assistant runs: reloading the entry
 # neither notifies one again nor forgets to notify its end.
 OFFLINE_DATA = f"{DOMAIN}_offline"
-# Reviews remembered for the delay and the descriptions; enough for the reviews
-# in progress at once.
+# Reviews remembered for the delay and the descriptions, and described objects;
+# enough for those in progress at once.
 REMEMBERED = 100
 
 
@@ -85,8 +90,6 @@ class _Review:
     people_only: bool = False  # notified while showing only people
     wait: CALLBACK_TYPE | None = None  # cancels its sending without the AI
     rang: bool = False  # its notification is on the phones
-    # Described objects: whether the AI saw a person in one, in any of its descriptions.
-    person_seen: dict[str, bool] = field(default_factory=dict)
     false: bool = False  # the AI saw nobody in its people
     delivered: bool = False  # rang for a delivery
 
@@ -117,6 +120,15 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         return
 
     reviews: dict[str, _Review] = {}  # by notification tag (review id), oldest first
+    # Described objects by Frigate id, oldest first: whether the AI saw a person in
+    # one of their descriptions.
+    person_seen: dict[str, bool] = {}
+    # Frigate gets the sub labels in the order of the descriptions.
+    labelling = asyncio.Lock()
+
+    async def label(object_id: str, sub_label: str) -> None:
+        async with labelling:
+            await async_set_sub_label(hass, object_id, sub_label)
 
     def remembered(tag: str) -> _Review:
         if (review := reviews.get(tag)) is None:
@@ -183,16 +195,24 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if update.get("type") != "description" or camera is None or (person and not description):
             return
         camera_id, subentry = camera
+        before = person_seen.get(object_id)
+        if (before is None and not person) or (before is False and person):
+            sub_label = "" if person else _in_language(hass, FALSE_ALERT_LABELS)
+            entry.async_create_background_task(
+                hass, label(object_id, sub_label), f"{DOMAIN}_sub_label")
+        # A person the AI saw once stays, for the label and the alerts.
+        person_seen[object_id] = bool(before) or person
+        if len(person_seen) > REMEMBERED:
+            del person_seen[next(iter(person_seen))]
         tag = next((tag for tag, review in reversed(reviews.items())
                     if object_id in review.objects), object_id)
         review = reviews.get(tag)
         if not person:
             if review is None:
                 return
-            review.person_seen.setdefault(object_id, False)
             # A false alert only if it shows people alone, and the AI never saw one in any.
-            if review.people_only and not any(review.person_seen.get(seen, True)
-                                              for seen in review.objects):
+            if review.people_only and not any(person_seen.get(shown, True)
+                                              for shown in review.objects):
                 review.false, review.seen = True, None
                 if not review.stop_waiting() and review.rang:
                     review.rang = False
@@ -205,7 +225,6 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
                                 _camera_entity(hass, entry, camera_id))
         if review is not None:
             review.false = False
-            review.person_seen[object_id] = True
         if not entry.options.get(CONF_ALERT_PHONES):
             return
         delivery = delivery and not (review and review.delivered)

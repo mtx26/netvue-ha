@@ -200,6 +200,47 @@ class FakeBridge:
         return web.Response(status=200 if found else 404)
 
 
+class FakeFrigate:
+    """The Frigate API calls of Netvue Local (Frigate 0.18)."""
+
+    def __init__(self) -> None:
+        self.config = {"cameras": {}, "go2rtc": {}}
+        self.requests: list[tuple[str, str, dict | None, dict]] = []
+        self.status = 200
+        self.failures = 0  # next requests answered HTTP 500, as Frigate starting
+        self.hold: asyncio.Event | None = None  # answers wait for it once received
+        self.port = _free_port()
+        self._runner: web.AppRunner | None = None
+
+    async def start(self) -> None:
+        app = web.Application()
+        app.router.add_route("*", "/api/{path:.*}", self._handle)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
+
+    async def stop(self) -> None:
+        """Make Frigate unreachable (connection refused)."""
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+
+    async def _handle(self, request):
+        body = await request.json() if request.can_read_body else None
+        self.requests.append((request.method, request.match_info["path"], body,
+                              dict(request.query)))
+        if self.hold is not None:
+            await self.hold.wait()
+        if self.failures:
+            self.failures -= 1
+            return web.Response(status=500)
+        if self.status != 200:
+            return web.Response(status=self.status)
+        if request.method == "GET":
+            return web.json_response(self.config)
+        return web.json_response({"success": True})
+
+
 class HassTestCase(unittest.IsolatedAsyncioTestCase):
     """Fresh real HomeAssistant per test; assert on states, registries and the bridge."""
 
@@ -300,6 +341,24 @@ class HassTestCase(unittest.IsolatedAsyncioTestCase):
         found = er.async_get(self.hass).async_get_entity_id(domain, DOMAIN, unique_id)
         assert found is not None, f"no {domain} entity {unique_id}"
         return found
+
+    async def start_frigate(self) -> None:
+        """A fake Frigate API in `self.frigate`, stopped after the test."""
+        self.frigate = FakeFrigate()
+        await self.frigate.start()
+        self.addAsyncCleanup(self.frigate.stop)
+
+    async def add_frigate_entry(self):
+        """The Frigate integration's entry, at the URL of `self.frigate`."""
+        entry = config_entries.ConfigEntry(
+            data={"url": f"http://127.0.0.1:{self.frigate.port}/"}, domain="frigate",
+            title="Frigate", version=1, minor_version=1, source="user", options={},
+            unique_id=None, discovery_keys={}, subentries_data=(),
+        )
+        # The Frigate integration is not installed here: its setup fails, its entry stays.
+        await self.hass.config_entries.async_add(entry)
+        await self.hass.async_block_till_done()
+        return entry
 
     def state(self, camera: Camera, domain: str, suffix: str | None = None):
         return self.hass.states.get(self.entity_id(camera, domain, suffix))

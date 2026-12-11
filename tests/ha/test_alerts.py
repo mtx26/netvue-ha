@@ -1,5 +1,6 @@
 """Frigate alerts of the Netvue cameras sent to the phones chosen on the bridge."""
 
+import asyncio
 from datetime import datetime, time, timedelta
 import json
 from types import SimpleNamespace
@@ -424,7 +425,7 @@ class AlertsTests(HassTestCase):
                           ("smoke", "person")])
 
     async def test_a_description_in_plain_text_is_shown_without_flags(self):
-        # Edited by hand in Frigate, or from a provider without the JSON answer.
+        # From a provider or a prompt without the JSON answer.
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
         await self.choose_phones([mine])
@@ -467,6 +468,51 @@ class AlertsTests(HassTestCase):
         await self.receive(describe("a", "Du brouillard.", person=False),
                            "frigate/tracked_object_update")
         self.assertNotIn("clear_notification", [sent["message"] for _, sent in self.sent])
+
+    async def test_frigate_labels_the_objects_the_ai_sees_no_person_in(self):
+        # Without a phone too: a dashboard hides their clips.
+        self.hass.config.language = "fr"
+        await self.create_entry(name="Garage")
+        await self.start_frigate()
+        await self.add_frigate_entry()
+        for payload in (
+            describe("a", "Du brouillard.", person=False),
+            # Its next description sees the person: the label goes, for good.
+            describe("a", "Une personne ouvre le portail."),
+            describe("a", "Du brouillard.", person=False),
+            describe("b", "Une personne passe."),
+            describe("b", "Du brouillard.", person=False),
+            describe("c", "", person=False),
+            describe("c", "Du brouillard.", person=False),
+            describe("d", "Un colis devant la porte.", person=False, delivery=True),
+            describe("e", "Du brouillard.", person=False, camera="voisin"),
+            json.dumps({"type": "description", "id": "f", "description": "Aucune personne",
+                        "camera": "garage"}),
+        ):
+            await self.receive(payload, "frigate/tracked_object_update")
+            await self.hass.async_block_till_done(wait_background_tasks=True)
+
+        self.assertEqual([request[:3] for request in self.frigate.requests], [
+            ("POST", "events/a/sub_label", {"subLabel": "fausse alerte"}),
+            ("POST", "events/a/sub_label", {"subLabel": ""}),
+            ("POST", "events/c/sub_label", {"subLabel": "fausse alerte"}),
+        ])
+
+    async def test_frigate_gets_the_labels_of_an_object_in_the_order_of_its_descriptions(self):
+        await self.create_entry(name="Garage")
+        await self.start_frigate()
+        await self.add_frigate_entry()
+        self.frigate.hold = asyncio.Event()  # Frigate slow to answer
+        # Frigate describes an object twice; both answers may come at once.
+        await self.receive(describe("a", "Du brouillard.", person=False),
+                           "frigate/tracked_object_update")
+        await self.receive(describe("a", "Une personne passe."), "frigate/tracked_object_update")
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.frigate.requests), 1)
+        self.frigate.hold.set()
+        await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertEqual([request[2] for request in self.frigate.requests],
+                         [{"subLabel": "false alarm"}, {"subLabel": ""}])
 
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")

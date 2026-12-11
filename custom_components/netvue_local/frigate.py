@@ -9,14 +9,15 @@ whatever its address or name. The camera's name in Frigate, given or found, is
 kept to match Frigate's alerts, and found again by its bridge stream each time
 Frigate starts, in case the camera was renamed there. Frigate shows each camera it reads
 under its name in Home Assistant (its friendly name): the Frigate name, which its
-recordings and entities use, stays. Nothing else is changed in Frigate. A camera
-Frigate refuses has a repair until it is offered: the user must act.
+recordings and entities use, stays. A camera Frigate refuses has a repair until
+it is offered: the user must act. The alerts give Frigate the AI's verdict on
+an object as its sub label; nothing else is changed in Frigate.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
@@ -252,6 +253,19 @@ async def async_sync_names(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 "requires_restart": 0, "config_data": {"cameras": names}})
     except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
         _LOGGER.warning("Frigate did not take the cameras' new names (%s)", exc)
+
+
+async def async_set_sub_label(hass: HomeAssistant, object_id: str, sub_label: str) -> None:
+    """Set the sub label of a Frigate object, tracked or ended; "" removes it."""
+    if (frigate := _frigate_entry(hass)) is None:
+        return
+    # The id comes from MQTT: kept one path segment, it reaches no other route.
+    path = f"events/{quote(object_id, safe='')}/sub_label"
+    try:
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            await _requester(hass, frigate)("POST", path, json={"subLabel": sub_label})
+    except (ClientError, TimeoutError, ValueError, FrigateError) as exc:
+        _LOGGER.warning("Frigate did not take the sub label of object %s (%s)", object_id, exc)
 
 
 @callback
