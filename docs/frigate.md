@@ -250,8 +250,8 @@ première qui échoue arrête tout, sans notification :
 
 La description IA d'une personne arrive ensuite (10 à 30 s). C'est une
 réponse JSON (voir [Descriptions par IA](#descriptions-par-ia-facultatif)) :
-seule sa phrase, `description`, est affichée ; les champs `person` et
-`delivery` décident :
+seule sa phrase, `description`, est affichée, précédée de « Livraison : »
+pour une livraison ; les champs `person` et `delivery` décident :
 
 - la phrase va toujours dans le **journal** de HA, même sans téléphone ;
 - l'alerte en attente **sonne** avec ce texte ; l'alerte déjà envoyée le
@@ -264,13 +264,15 @@ seule sa phrase, `description`, est affichée ; les champs `person` et
   en attente n'est **pas envoyée**, celle déjà envoyée est **retirée** des
   téléphones, et la revue ne compte plus pour le délai. Une personne que l'IA
   voit ensuite dans la même revue (même dans un objet déjà décrit), ou un
-  autre objet, la fait sonner. Rien ne va au journal.
+  autre objet, la fait sonner. Rien ne va au journal. Un objet où l'IA a vu
+  une personne une fois n'est plus retiré, même si sa description suivante
+  (fin du suivi) dit le contraire.
 
 Seuls de vrais booléens comptent : un champ absent ou mal formé ne retire
 rien et ne fait pas sonner de livraison ; une livraison n'est jamais retirée,
-même avec `person` faux. Une description en texte simple
-(corrigée à la main dans Frigate, ou sans la réponse JSON) est affichée telle
-quelle, sans livraison ni retrait.
+même avec `person` faux. Une description en texte simple (sans la réponse
+JSON, ou réécrite à la main dans Frigate) est affichée telle quelle, sans
+livraison ni retrait.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
 (« Caméra hors ligne »), à toute heure, puis son retour, sans son ; une seule
@@ -498,11 +500,16 @@ La réponse de l'IA est un objet JSON imposé par le schéma
 booléens, jamais d'après la phrase ; il lui faut la version **0.19.0** ou
 plus, à installer **avant** ce réglage (une version plus ancienne afficherait
 le JSON brut). Dans **Explorer**, Frigate montre ce JSON, et la recherche par
-texte l'indexe tel quel. Une description corrigée à la main dans **Explorer**
-reste du texte simple : affichée, sans livraison ni retrait. Les
-`runtime_options` s'appliquent à toutes les requêtes de ce fournisseur :
-activer un jour les résumés de revue (`review.genai`), qui imposent leur
-propre format, demandera un second fournisseur.
+texte l'indexe tel quel. Son éditeur de description part du JSON : modifié en
+gardant le JSON, les champs comptent ; réécrit en texte simple, il est affiché
+sans livraison ni retrait, et une alerte retirée sonne de nouveau. Les
+`runtime_options` s'appliquent à toutes les requêtes de ce fournisseur, donc
+à tout objet décrit : un autre objet ajouté à `objects.genai.objects` (chien,
+voiture) répondrait sans doute `person` faux, et sa description serait
+ignorée. Les
+résumés de revue (`review.genai`) passent par le même fournisseur (Frigate
+n'en accepte qu'un par rôle) et imposent leur propre format : les activer
+demanderait de retirer ce schéma.
 
 Le flux HD n'améliore pas nettement les descriptions : Frigate découpe la
 personne dans les images de détection, et c'est le flou de mouvement, pas la

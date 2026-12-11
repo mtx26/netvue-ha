@@ -31,8 +31,15 @@ imposée par un schéma, et la description elle-même doit être plus juste.
   - `person` absent ou mal formé vaut vrai : un doute ne retire jamais une
     alerte ;
   - `delivery` absent vaut faux, et une livraison n'est jamais retirée ;
-  - un texte simple, par exemple corrigé à la main dans l'Explorer, s'affiche
-    sans drapeaux.
+  - un texte simple (sans la réponse JSON, ou réécrit à la main dans
+    l'Explorer) s'affiche sans drapeaux.
+- **Livraison étiquetée.** Son texte commence par « Livraison : » (traduit) :
+  elle peut sonner hors plage horaire, et la phrase du prompt v5 (« une
+  personne dépose des colis ») ne dit pas forcément pourquoi.
+- **Une personne vue n'est plus retirée.** Frigate décrit un objet deux fois
+  (après 10 mises à jour, puis à la fin du suivi). Une personne vue par l'une
+  des deux descriptions l'emporte, dans les deux ordres : rater une vraie
+  personne coûte plus qu'une fausse alerte.
 - **Ordre de déploiement.** L'intégration 0.19.0 d'abord, puis la
   configuration de Frigate. Une version plus ancienne afficherait le JSON
   brut. Entre les deux, les livraisons ne sonnent pas et les fausses
@@ -42,23 +49,29 @@ imposée par un schéma, et la description elle-même doit être plus juste.
 
 - `alerts.py` :
   - `read_description` remplace les conventions `DELIVERY` et `NOBODY` ;
-  - un objet où l'IA voit enfin une personne sort de l'ensemble « sans
-    personne ». Avant, il y restait, et l'alerte pouvait être retirée à tort
-    quand un autre objet sans personne la rejoignait.
+  - l'ensemble des objets « sans personne » devient, par objet décrit, « l'IA
+    y a-t-elle vu une personne ». Avant, un objet vu sans personne puis avec
+    restait « sans personne », et l'alerte pouvait être retirée à tort quand un
+    autre objet sans personne la rejoignait ; vu avec puis sans, elle l'était
+    aussi ;
+  - préfixe « Livraison : » / « Delivery: » d'une livraison, dans la langue
+    de HA.
 - `docs/frigate.md` : schéma et prompt v5 dans la configuration, règles des
-  alertes, schéma Mermaid, limites (JSON visible dans l'Explorer, second
-  fournisseur pour `review.genai`).
+  alertes, schéma Mermaid, limites (JSON visible et éditeur de l'Explorer,
+  schéma appliqué à tout objet décrit, incompatibilité avec `review.genai`,
+  qui passe par le même fournisseur).
 
 ## Tests
 
-Hors ligne : 133 tests HA réussis (image `netvue-ha-test`, `--network none`).
+Hors ligne : 135 tests HA réussis (image `netvue-ha-test`, `--network none`).
 Ils couvrent :
 
 - la lecture de la réponse (15 cas : booléens mal formés, contradiction,
   texte simple, JSON incomplet) ;
 - les livraisons, retraits et journal sur la réponse JSON ;
 - l'affichage d'un texte simple ;
-- le correctif de l'objet vu enfin avec une personne.
+- le retrait sans phrase, l'étiquette de livraison (anglais, français) ;
+- une personne vue l'emporte, dans les deux ordres de description.
 
 Essais du prompt : 50 passages réels (28 vraies personnes, 20 fausses
 détections, 2 douteux exclus du score). Les images ont été reconstituées
@@ -72,12 +85,16 @@ comme celles de `create_thumbnail` de Frigate et envoyées à
 | v4 | 20/20 | 27/28 (silhouette infrarouge manquée 2 fois sur 2) | 0 | — | 56 | — |
 | v5 (retenue) | 20/20 | 28/28 | 0 | vêtements une fois, chien du n° 36 | 56 | 1,6 s |
 
-**Livraison réelle du 09/12, 11:07 (garage).** Au premier envoi, celui qui
-fait sonner, v0 a mal écrit « Livraison » 2 fois sur 3 : l'alerte n'aurait
-pas sonné. v5 a renvoyé `delivery: true` 6 fois sur 6.
+**Livraison réelle du 09/12, 11:07 (garage).** Au premier envoi, v0 a mal
+écrit « Livraison » 2 fois sur 3 : l'alerte n'aurait sonné qu'avec la
+description de fin de suivi (correcte 3 fois sur 3), plus tard. v5 a renvoyé
+`delivery: true` 6 fois sur 6.
 
-**Prompt plus ancien.** Un prompt qui affirmait la présence d'une personne
-en a inventé une sur 12 des 18 fausses détections.
+**Descriptions déjà enregistrées en production** (relevé du 11/12, non
+conservé) : une personne inventée sur 12 des 18 fausses détections. Rejoué en
+laboratoire, le prompt actuel (v0) n'en invente qu'une sur 20 : ces
+descriptions venaient sans doute d'une version antérieure du prompt
+(hypothèse non vérifiée).
 
 **Stabilité entre deux essais.** Décisions (`person`, `delivery`)
 identiques sur 49 passages sur 50 pour v2, sur 50 sur 50 pour v4.
