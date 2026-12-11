@@ -267,12 +267,26 @@ pour une livraison ; les champs `person` et `delivery` décident :
   autre objet, la fait sonner. Rien ne va au journal. Un objet où l'IA a vu
   une personne une fois n'est plus retiré, même si sa description suivante
   (fin du suivi) dit le contraire.
+- dans Frigate (Netvue Local 0.20.0 ou plus), même sans téléphone, l'objet
+  suivi où l'IA ne voit personne reçoit la **sous-étiquette** `fausse alerte`
+  (`false alarm` si HA est en anglais), visible dans **Explorer** ; une
+  description suivante qui y voit une personne la retire, et elle ne revient
+  plus. Rien n'est supprimé : un tableau de bord peut masquer les vidéos de
+  ces objets d'après l'étiquette, et la retirer à la main (Explorer, objet
+  suivi, **Modifier la sous-étiquette**, champ vide) les fait réapparaître.
+  Seuls les objets suivis sont fiables : Frigate ne recopie l'étiquette dans
+  une **revue** que si elle est déjà close, ce qui est rarement le cas à la
+  description de fin de suivi, et ne l'en retire pas ensuite. La mémoire des
+  objets décrits repart de zéro au redémarrage de HA et au rechargement de
+  Netvue Local (options, caméra ajoutée) : une étiquette posée avant n'est
+  plus retirée seule. Frigate injoignable ou objet inconnu : un
+  avertissement dans le journal HA, sans étiquette ni nouvel essai.
 
 Seuls de vrais booléens comptent : un champ absent ou mal formé ne retire
 rien et ne fait pas sonner de livraison ; une livraison n'est jamais retirée,
-même avec `person` faux. Une description en texte simple (sans la réponse
-JSON, ou réécrite à la main dans Frigate) est affichée telle quelle, sans
-livraison ni retrait.
+même avec `person` faux. Une description en texte simple (fournisseur ou
+prompt sans la réponse JSON) est affichée telle quelle, sans livraison ni
+retrait.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
 (« Caméra hors ligne »), à toute heure, puis son retour, sans son ; une seule
@@ -331,6 +345,7 @@ flowchart TD
   subgraph DS["Netvue Local : description reçue"]
     A8 --> D1{"Type description, caméra Netvue,<br/>texte non vide ou person faux ?"}
     D1 -- non --> S2(["Rien"])
+    D1 -- oui --> DL["Sous-étiquette de l'objet dans Frigate :<br/>fausse alerte si person faux sans personne vue,<br/>retirée si l'IA y voit ensuite une personne"]
     D1 -- oui --> DN{"person faux ?"}
     DN -- oui --> DN1{"Alerte de personnes seules,<br/>aucune vue par l'IA ?"}
     DN1 -- non --> S2
@@ -500,13 +515,14 @@ La réponse de l'IA est un objet JSON imposé par le schéma
 booléens, jamais d'après la phrase ; il lui faut la version **0.19.0** ou
 plus, à installer **avant** ce réglage (une version plus ancienne afficherait
 le JSON brut). Dans **Explorer**, Frigate montre ce JSON, et la recherche par
-texte l'indexe tel quel. Son éditeur de description part du JSON : modifié en
-gardant le JSON, les champs comptent ; réécrit en texte simple, il est affiché
-sans livraison ni retrait, et une alerte retirée sonne de nouveau. Les
+texte l'indexe tel quel. Son éditeur de description ne change que Frigate :
+la version 0.18.4 ne publie pas le texte modifié sur MQTT, et Netvue Local ne
+le voit pas. Les
 `runtime_options` s'appliquent à toutes les requêtes de ce fournisseur, donc
-à tout objet décrit : un autre objet ajouté à `objects.genai.objects` (chien,
-voiture) répondrait sans doute `person` faux, et sa description serait
-ignorée. Les
+à tout objet décrit : garder `objects.genai.objects: [person]`. Un autre objet
+(chien, voiture) répondrait sans doute `person` faux : sa description serait
+ignorée, et il recevrait la sous-étiquette `fausse alerte`, qui masquerait
+ses vidéos. Les
 résumés de revue (`review.genai`) passent par le même fournisseur (Frigate
 n'en accepte qu'un par rôle) et imposent leur propre format : les activer
 demanderait de retirer ce schéma.

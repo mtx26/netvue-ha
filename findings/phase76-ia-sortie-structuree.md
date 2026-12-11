@@ -31,8 +31,8 @@ imposée par un schéma, et la description elle-même doit être plus juste.
   - `person` absent ou mal formé vaut vrai : un doute ne retire jamais une
     alerte ;
   - `delivery` absent vaut faux, et une livraison n'est jamais retirée ;
-  - un texte simple (sans la réponse JSON, ou réécrit à la main dans
-    l'Explorer) s'affiche sans drapeaux.
+  - un texte simple (sans la réponse JSON) s'affiche sans drapeaux ; un
+    texte réécrit dans l'Explorer n'atteint pas HA (voir la suite).
 - **Livraison étiquetée.** Son texte commence par « Livraison : » (traduit) :
   elle peut sonner hors plage horaire, et la phrase du prompt v5 (« une
   personne dépose des colis ») ne dit pas forcément pourquoi.
@@ -117,3 +117,50 @@ retirées, prochaine vraie livraison.
 - Les passants dans la rue (caméra de l'entrée) sont décrits comme « dans le
   jardin ». C'est aux zones de Frigate de les écarter.
 - Les `runtime_options` valent pour toutes les requêtes de ce fournisseur.
+
+## Suite : fausses alertes étiquetées dans Frigate (0.20.0)
+
+Demande : masquer dans le tableau de bord les vidéos de détection où l'IA ne
+voit personne, sans rien supprimer. La carte Advanced Camera Card ne filtre
+que par objet et par zone, et le verdict de l'IA n'était connu que de Netvue
+Local.
+
+- **Étiquette, pas suppression.** Un objet décrit avec `person` faux reçoit
+  la sous-étiquette Frigate `fausse alerte` (langue de HA), même sans
+  téléphone ; une description suivante qui voit une personne la retire, et
+  elle ne revient plus, comme pour les alertes. Pas de réponse JSON, pas
+  d'étiquette.
+- **API vérifiée dans la source de Frigate 0.18.4** :
+  `POST /api/events/<id>/sub_label`, corps `{"subLabel": "…"}` (100
+  caractères au plus), `""` efface ; l'objet suivi et l'événement terminé
+  sont mis à jour. Rôle admin demandé : le port interne 5005 de
+  l'intégration n'a pas d'authentification. En production, ni reconnaissance
+  faciale ni plaques : aucune autre sous-étiquette à écraser.
+- **Revues non fiables.** Frigate ne recopie la sous-étiquette que dans une
+  revue déjà close (l'objet y devient `person-verified`, suffixe ignoré par
+  les alertes) et ne l'en retire jamais. La carte doit donc filtrer les
+  objets suivis (événements), pas les revues.
+- **Revue du diff** (relecteur indépendant), corrigée :
+  - l'id de l'objet vient de MQTT : sans encodage, `../restart?` atteignait
+    `POST /api/restart` (et `config/set`, qui écrit la configuration). Il
+    est encodé en un seul segment de chemin ;
+  - deux descriptions presque simultanées pouvaient arriver à Frigate dans
+    le désordre et laisser masquée une vraie personne : les requêtes passent
+    une à une, dans l'ordre des descriptions ;
+  - « l'IA a vu une personne » n'est plus gardé qu'une fois, par objet, pour
+    l'étiquette et les alertes ;
+  - doc : un autre objet décrit (chien, voiture) serait étiqueté ; l'éditeur
+    de description de Frigate ne publie rien sur MQTT, contrairement à ce
+    que disait la doc.
+  Gardé : l'étiquette dans la langue de HA, lisible dans Frigate.
+- **Mémoire par objet** (100 derniers), perdue au redémarrage de HA et au
+  rechargement de Netvue Local : une étiquette posée avant n'est plus
+  retirée seule ; Frigate permet de la retirer à la main. Un échec de
+  requête n'est pas retenté.
+- **Tests** : 139 tests HA réussis hors ligne, dont l'étiquetage de bout en
+  bout contre la fausse API Frigate (pose, retrait, personne vue gardée,
+  livraison, texte simple, autre caméra), l'ordre des requêtes, l'id
+  encodé et les refus de Frigate.
+- **Reste** : option de la carte pour masquer une sous-étiquette sur les
+  événements (fork `advanced-camera-card`), release 0.20.0, puis validation
+  réelle.
