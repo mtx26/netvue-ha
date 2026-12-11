@@ -6,8 +6,10 @@ every phone (Home Assistant Companion app) chosen there, with the snapshot
 served by the Frigate integration. When Frigate's generative AI describes an
 object of a Netvue camera, the description goes to Home Assistant's logbook, on
 the camera, and replaces the text of the object's notification. A person's
-alert can wait for its description; if the AI sees nobody, it is not sent, or
-withdrawn. Touching a notification opens the chosen page, or the alert's clip.
+alert can wait for its description. The AI answers in JSON (docs/frigate.md):
+when it sees no person, the alert is not sent, or withdrawn; a delivery rings
+even when its alert was held back. Touching a notification opens the chosen
+page, or the alert's clip.
 A camera whose stream stays down is notified too, then its return.
 """
 
@@ -56,16 +58,14 @@ CARD_QUERY = ("?advanced-camera-card-action.camera_select=camera.{camera}"
 REVIEWS_TOPIC = "frigate/reviews"
 DESCRIPTIONS_TOPIC = "frigate/tracked_object_update"
 AVAILABLE_TOPIC = "frigate/available"
-# How Frigate's person prompt starts a description showing a parcel (docs/frigate.md).
-DELIVERY = "Livraison"
-# How it answers when no person is visible: the detection was a false positive.
-NOBODY = "Aucune personne"
 # A camera down this long is notified; a reconnection usually takes less.
 OFFLINE_AFTER = timedelta(minutes=5)
 OFFLINE_MESSAGES = {
     "en": ("Camera offline", "Camera back online"),
     "fr": ("Caméra hors ligne", "Caméra de nouveau en ligne"),
 }
+# Starts a delivery's text: it may ring outside the hours, and its phrase need not say why.
+DELIVERY_LABELS = {"en": "Delivery: ", "fr": "Livraison : "}
 # Outages of the cameras, kept while Home Assistant runs: reloading the entry
 # neither notifies one again nor forgets to notify its end.
 OFFLINE_DATA = f"{DOMAIN}_offline"
@@ -85,7 +85,8 @@ class _Review:
     people_only: bool = False  # notified while showing only people
     wait: CALLBACK_TYPE | None = None  # cancels its sending without the AI
     rang: bool = False  # its notification is on the phones
-    nobody: set[str] = field(default_factory=set)  # objects in which the AI saw nobody
+    # Described objects: whether the AI saw a person in one, in any of its descriptions.
+    person_seen: dict[str, bool] = field(default_factory=dict)
     false: bool = False  # the AI saw nobody in its people
     delivered: bool = False  # rang for a delivery
 
@@ -174,36 +175,40 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     def description_received(message: mqtt.ReceiveMessage) -> None:
         try:
             update = json.loads(message.payload)
-            description = str(update["description"]).strip()
+            description, person, delivery = read_description(str(update["description"]))
             object_id = str(update["id"])
             camera = netvue_cameras(entry).get(update.get("camera"))
         except (ValueError, KeyError, TypeError, AttributeError):
             return
-        if update.get("type") != "description" or not description or camera is None:
+        if update.get("type") != "description" or camera is None or (person and not description):
             return
         camera_id, subentry = camera
         tag = next((tag for tag, review in reversed(reviews.items())
                     if object_id in review.objects), object_id)
         review = reviews.get(tag)
-        if description.rstrip(" .") == NOBODY:
+        if not person:
             if review is None:
                 return
-            review.nobody.add(object_id)
-            # A false alert only if it shows people alone, and the AI saw none in any.
-            if review.people_only and review.objects <= review.nobody:
+            review.person_seen.setdefault(object_id, False)
+            # A false alert only if it shows people alone, and the AI never saw one in any.
+            if review.people_only and not any(review.person_seen.get(seen, True)
+                                              for seen in review.objects):
                 review.false, review.seen = True, None
                 if not review.stop_waiting() and review.rang:
                     review.rang = False
                     _send(hass, entry, {"message": "clear_notification", "data": {"tag": tag}})
             return
+        if delivery:
+            description = _in_language(hass, DELIVERY_LABELS) + description
         logbook.async_log_entry(hass, camera_name(hass, entry, camera_id, subentry.title),
                                 description, DOMAIN,
                                 _camera_entity(hass, entry, camera_id))
         if review is not None:
             review.false = False
+            review.person_seen[object_id] = True
         if not entry.options.get(CONF_ALERT_PHONES):
             return
-        delivery = description.startswith(DELIVERY) and not (review and review.delivered)
+        delivery = delivery and not (review and review.delivered)
         if review is None or review.notification is None:
             chosen = entry.options.get(CONF_ALERT_CAMERAS)
             if not delivery or (chosen and camera_id not in chosen):
@@ -245,8 +250,7 @@ def setup_offline_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Notify the chosen phones when a camera's stream stays down, then when it is back."""
     coordinator = entry.runtime_data
     down_since, notified = hass.data.setdefault(OFFLINE_DATA, ({}, set()))
-    offline, online = OFFLINE_MESSAGES.get(hass.config.language.split("-")[0],
-                                           OFFLINE_MESSAGES["en"])
+    offline, online = _in_language(hass, OFFLINE_MESSAGES)
 
     @callback
     def cameras_updated() -> None:
@@ -287,6 +291,11 @@ def _camera_entity(hass: HomeAssistant, entry: ConfigEntry, camera_id: str) -> s
                  if entity.domain == "camera" and entity.config_subentry_id == camera_id), None)
 
 
+def _in_language(hass: HomeAssistant, texts: dict):
+    """The texts in Home Assistant's language, else in English."""
+    return texts.get(hass.config.language.split("-")[0], texts["en"])
+
+
 def _send(hass: HomeAssistant, entry: ConfigEntry, notification: dict) -> None:
     """Send to every chosen phone; the same tag replaces the notification already there."""
     for phone in entry.options.get(CONF_ALERT_PHONES) or []:
@@ -301,6 +310,23 @@ def in_alert_hours(options: dict, now: time) -> bool:
         return True
     start, end = time.fromisoformat(start), time.fromisoformat(end)
     return start <= now < end if start < end else (now >= start or now < end)
+
+
+def read_description(raw: str) -> tuple[str, bool, bool]:
+    """Text, person seen and delivery of a Frigate description: Gemini's JSON answer
+    (docs/frigate.md), else plain text with neither flag.
+
+    Only real booleans count: a doubt never withdraws an alert nor rings for a
+    delivery, and a delivery is never withdrawn.
+    """
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not isinstance(answer.get("description"), str):
+        return raw.strip(), True, False
+    delivery = answer.get("delivery") is True
+    return answer["description"].strip(), answer.get("person") is not False or delivery, delivery
 
 
 def nobody_home(hass: HomeAssistant) -> bool:
