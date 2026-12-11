@@ -248,20 +248,29 @@ première qui échoue arrête tout, sans notification :
    la notification part à la fin de l'attente. Un autre objet qui rejoint la
    revue la fait partir aussitôt.
 
-La description IA d'une personne arrive ensuite (10 à 30 s) :
+La description IA d'une personne arrive ensuite (10 à 30 s). C'est une
+réponse JSON (voir [Descriptions par IA](#descriptions-par-ia-facultatif)) :
+seule sa phrase, `description`, est affichée ; les champs `person` et
+`delivery` décident :
 
-- elle va toujours dans le **journal** de HA, même sans téléphone ;
+- la phrase va toujours dans le **journal** de HA, même sans téléphone ;
 - l'alerte en attente **sonne** avec ce texte ; l'alerte déjà envoyée le
   prend **sans sonner** ;
-- si elle commence par « Livraison : », le téléphone **sonne**, une fois par
-  alerte, même si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les
-  étapes 1 et 4 s'appliquent ;
-- si elle est seulement « Aucune personne », la détection était fausse,
-  quand l'alerte ne montre que des personnes et que l'IA n'a vu personne sur
-  aucune d'elles : l'alerte en attente n'est **pas envoyée**, celle déjà
-  envoyée est **retirée** des téléphones, et la revue ne compte plus pour le
-  délai. Une personne que l'IA voit ensuite dans la même revue, ou un autre
-  objet, la fait sonner. Rien ne va au journal.
+- si `delivery` est vrai, le téléphone **sonne**, une fois par alerte, même
+  si les étapes 2, 3, 5 ou 6 avaient retenu l'alerte ; seules les étapes 1 et
+  4 s'appliquent ;
+- si `person` est faux, la détection était fausse, quand l'alerte ne montre
+  que des personnes et que l'IA n'a vu personne sur aucune d'elles : l'alerte
+  en attente n'est **pas envoyée**, celle déjà envoyée est **retirée** des
+  téléphones, et la revue ne compte plus pour le délai. Une personne que l'IA
+  voit ensuite dans la même revue (même dans un objet déjà décrit), ou un
+  autre objet, la fait sonner. Rien ne va au journal.
+
+Seuls de vrais booléens comptent : un champ absent ou mal formé ne retire
+rien et ne fait pas sonner de livraison ; une livraison n'est jamais retirée,
+même avec `person` faux. Une description en texte simple
+(corrigée à la main dans Frigate, ou sans la réponse JSON) est affichée telle
+quelle, sans livraison ni retrait.
 
 Une caméra dont le flux reste coupé **5 minutes** est aussi notifiée
 (« Caméra hors ligne »), à toute heure, puis son retour, sans son ; une seule
@@ -281,7 +290,7 @@ flowchart TD
     A4 -- "person ou car" --> A5["alerte"]
     A4 -- "autre objet" --> A6["détection"]
     A5 & A6 --> A7[/"MQTT frigate/reviews<br/>new, update, end"/]
-    A3 -- "person : 10 mises à jour" --> G1["Gemini décrit en français<br/>« Livraison : » si colis ou livreur<br/>« Aucune personne » si personne"]
+    A3 -- "person : 10 mises à jour" --> G1["Gemini répond en JSON<br/>person, delivery, description"]
     G1 --> A8[/"MQTT frigate/tracked_object_update"/]
   end
 
@@ -318,17 +327,17 @@ flowchart TD
   end
 
   subgraph DS["Netvue Local : description reçue"]
-    A8 --> D1{"Type description, texte non vide,<br/>caméra Netvue ?"}
+    A8 --> D1{"Type description, caméra Netvue,<br/>texte non vide ou person faux ?"}
     D1 -- non --> S2(["Rien"])
-    D1 -- oui --> DN{"Seulement « Aucune personne » ?"}
+    D1 -- oui --> DN{"person faux ?"}
     DN -- oui --> DN1{"Alerte de personnes seules,<br/>aucune vue par l'IA ?"}
     DN1 -- non --> S2
     DN1 -- oui --> DN2["Attente annulée, ou notification<br/>retirée (clear_notification)<br/>ne compte plus pour le délai"]
-    DN -- non --> D2["Journal de HA"]
+    DN -- non --> D2["Journal de HA<br/>(la phrase seule)"]
     D2 --> D3{"① Un téléphone coché ?"}
     D3 -- non --> S2
     D3 -- oui --> D4["tag = revue notifiée de l'objet,<br/>sinon l'objet lui-même"]
-    D4 --> D5{"Livraison :<br/>et ce tag n'a pas encore sonné ?"}
+    D4 --> D5{"delivery vrai<br/>et ce tag n'a pas encore sonné ?"}
     D5 -- oui --> D6{"Notification déjà envoyée<br/>pour ce tag ?"}
     D5 -- non --> D7{"Alerte envoyée ou en attente<br/>pour ce tag ?"}
     D7 -- non --> S2
@@ -424,6 +433,23 @@ Avec Google Gemini :
        runtime_options:
          thinking_config:
            thinking_level: low
+         # Réponse JSON imposée : Netvue Local décide avec person et delivery,
+         # jamais avec la phrase.
+         response_mime_type: application/json
+         response_json_schema:
+           type: object
+           properties:
+             person:
+               type: boolean
+               description: Une vraie personne est visible.
+             delivery:
+               type: boolean
+               description: Livreur ou facteur avec colis ou courrier.
+             description:
+               type: string
+               description: Ce que fait la personne, en français.
+           required: [person, delivery, description]
+           propertyOrdering: [person, delivery, description]
    objects:
      genai:
        enabled: true
@@ -437,16 +463,46 @@ Avec Google Gemini :
          after_significant_updates: 10
        object_prompts:
          person: >-
-           Ces images montrent une personne filmée par une caméra de maison.
-           En une ou deux phrases en français, décris précisément ce qu'elle
-           fait, et mentionne ce qui l'accompagne seulement si c'est visible :
-           animal (chien, chat…), objet porté ou déposé (sac, carton, colis,
-           outil), vélo ou véhicule. Ne dis rien de ce qui est absent, ne
-           décris pas ses vêtements et n'invente rien que les images ne
-           montrent pas. Commence par « Livraison : » seulement si un colis,
-           ou une tenue de livreur ou de facteur, est clairement visible. Si
-           aucune personne n'est visible, réponds seulement « Aucune personne ».
+           Un détecteur automatique a signalé une personne sur ces images d'une
+           caméra de surveillance de maison, dans l'ordre chronologique. Il se
+           trompe parfois : reflets, brouillard, pluie, phares, voiture, tas de
+           bois, sac ou autre objet.
+
+           person : true si une vraie personne est visible sur au moins une
+           image, même floue ou blanchie par l'éclairage infrarouge de nuit ;
+           sinon false, même si une voiture ou un objet occupe l'image.
+
+           delivery : true seulement si un livreur ou un facteur apporte ou
+           dépose un colis ou du courrier : tenue, gilet ou logo de
+           transporteur, camionnette de livraison, colis déposé devant la
+           porte, courrier mis dans la boîte aux lettres. Quelqu'un de la
+           maison qui porte un carton ou charge sa voiture n'est pas une
+           livraison. En cas de doute, false.
+
+           description : une phrase courte en français (moins de 120
+           caractères) qui dit ce que fait la personne : son geste principal,
+           ce qu'elle porte ou manipule, nommé précisément s'il est
+           reconnaissable (bûches, seau, carton…), l'animal qui l'accompagne,
+           le véhicule qu'elle utilise. Dis « une personne » ou « des
+           personnes », sans deviner le genre ni décrire les vêtements. Ne
+           mentionne un élément du décor (voiture garée, serre, abri) que si
+           elle s'en sert, et rien de ce qui est absent. N'invente rien : si
+           un geste n'est pas clair, décris ce qui se voit. Si person est
+           false, dis en quelques mots ce qui a trompé le détecteur.
    ```
+
+La réponse de l'IA est un objet JSON imposé par le schéma
+(`response_json_schema`) : `person` (une vraie personne est visible),
+`delivery` (un livreur ou un facteur apporte un colis ou du courrier) et
+`description` (la phrase affichée). Netvue Local décide avec les deux
+booléens, jamais d'après la phrase ; il lui faut la version **0.19.0** ou
+plus, à installer **avant** ce réglage (une version plus ancienne afficherait
+le JSON brut). Dans **Explorer**, Frigate montre ce JSON, et la recherche par
+texte l'indexe tel quel. Une description corrigée à la main dans **Explorer**
+reste du texte simple : affichée, sans livraison ni retrait. Les
+`runtime_options` s'appliquent à toutes les requêtes de ce fournisseur :
+activer un jour les résumés de revue (`review.genai`), qui imposent leur
+propre format, demandera un second fournisseur.
 
 Le flux HD n'améliore pas nettement les descriptions : Frigate découpe la
 personne dans les images de détection, et c'est le flou de mouvement, pas la
@@ -496,9 +552,9 @@ réessaie jusqu'à trois fois ; si la description manque malgré tout, l'alerte
 part à la fin de l'attente, sans elle. Les descriptions apparaissent aussi dans Frigate
 (**Explorer**).
 
-**Livraisons** : une description qui commence par « Livraison : » (colis ou
-tenue de livreur visible, selon le prompt de `person`) fait sonner les
-téléphones (voir [l'ordre des vérifications](#ordre-des-vérifications)).
+**Livraisons** : une réponse avec `delivery` vrai (un livreur ou un facteur
+apporte ou dépose un colis ou du courrier, selon le prompt de `person`) fait
+sonner les téléphones (voir [l'ordre des vérifications](#ordre-des-vérifications)).
 
 ## Mesures et limites
 
