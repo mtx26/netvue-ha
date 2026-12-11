@@ -49,15 +49,12 @@ production : pile Portainer `netvue` (pont, Frigate) et Home Assistant
   de production tient le port RTSP 8554 et le simulateur prendrait le port de
   découverte 36868. Tests réseau dans des conteneurs `--network none` ou sur
   un réseau Docker interne.
-- Go, `gofmt` et `gopls` dans `~/.local/bin` : `go vet` et `go test` sur
-  l'hôte. Pas de compilateur C : `/verify` saute `-race`, à lancer dans
-  l'image Go du `Dockerfile` (cache de modules monté en lecture seule,
-  `GOTOOLCHAIN=local`, `GOPROXY=off`). Le FFmpeg de l'hôte n'est pas fiable
-  pour les tests d'intégration : ils font foi en CI.
-- Pas de Python avec Home Assistant sur l'hôte : `/verify` échoue aux étapes
-  HA et pile Portainer ; lancer `ruff` et `pytest` dans l'image
-  `netvue-ha-test:local`
-  ([docs/testing.md](docs/testing.md#tests-home-assistant)).
+- Go, `gofmt` et `gopls` dans `~/.local/bin`. Ni compilateur C ni Python
+  avec Home Assistant sur l'hôte : `/verify` lance `-race` dans l'image Go du
+  `Dockerfile`, `ruff` et `pytest` dans l'image `netvue-ha-test`
+  ([docs/testing.md](docs/testing.md#tests-home-assistant)), hors réseau. Le
+  FFmpeg de l'hôte n'est pas fiable pour les tests d'intégration : ils font
+  foi en CI.
 - Hooks : `graphify update .` au démarrage de session, `gofmt -w` sur chaque
   `.go` édité, et `pre-commit` (`core.hooksPath=.githooks`, déjà réglé) qui
   monte la révision du pont.
