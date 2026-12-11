@@ -146,13 +146,25 @@ de la configuration précédente gardée hors du dépôt), Frigate redémarré
 
 ## État final
 
-Code testé hors ligne sur la branche `claude/correctifs-audit-phase75`, non
-commité. Rien n'est validé en réel.
+Fusionné dans `main` (PR #3) et déployé en production le 11/12 (autorisé) :
+
+- pont mis à jour par l'API Portainer, image seule (Frigate épinglé, non
+  redémarré) ;
+- intégration 0.18.0 installée à la main, HA arrêté ;
+- trois flux renommés à la main en `netvue_<numéro>` : sous-entrées
+  (`stream_name`, `serial_number`, `frigate_host` retiré, version mineure 2,
+  donc pas de migration 2.2) et chemins des caméras et de go2rtc dans la
+  configuration de Frigate, puis Frigate redémarré.
+
+**Réel** : le pont annonce sa version et la révision 1, et HA ne lève aucune
+réparation. À la première réconciliation de HA, le pont recrée les trois
+sessions sous leur nouveau nom, sans reconnexion. Frigate lit les trois flux
+à 5 i/s sans erreur ; go2rtc a ses nouvelles sources.
 
 ## Limites et validations à faire
 
-- Réel : TURN en 4G après une relance du pont ; migration 2.2 sur
-  l'installation (Frigate doit garder ses flux) ; latence des miniatures
+- Réel : TURN en 4G après une relance du pont ; migration 2.2 automatique
+  (non exercée : production renommée à la main) ; latence des miniatures
   `_sd` (attente d'une image-clé, un FFmpeg par miniature) et gain CPU ;
   appareil du pont ; état « Direct refusé » sur une vraie `A=11`.
 - Rupture visible : l'attribut `wifi_signal_level` du capteur de diagnostic
