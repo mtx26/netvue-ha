@@ -161,6 +161,9 @@ Local.
   bout contre la fausse API Frigate (pose, retrait, personne vue gardée,
   livraison, texte simple, autre caméra), l'ordre des requêtes, l'id
   encodé et les refus de Frigate.
-- **Reste** : option de la carte pour masquer une sous-étiquette sur les
-  événements (fork `advanced-camera-card`), release 0.20.0, puis validation
-  réelle.
+- **Carte** : option `frigate.exclude_sub_labels` du fork
+  `advanced-camera-card` (branche `feat/exclude-sub-labels`, build
+  `8.2.0-hd.4`, installé le 11/12) : clips et captures d'une sous-étiquette
+  exclue retirés, page complétée par les événements suivants. Un clip affiché
+  avant le verdict de l'IA reste visible jusqu'au rafraîchissement suivant.
+- **Reste** : validation réelle (release 0.20.0 publiée).
