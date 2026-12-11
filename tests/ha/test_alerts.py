@@ -241,7 +241,7 @@ class AlertsTests(HassTestCase):
 
         delivery, again = (sent for _, sent in self.sent)
         self.assertEqual(delivery, {"title": "Garage",
-                                    "message": "Un livreur dépose un colis.",
+                                    "message": "Delivery: Un livreur dépose un colis.",
                                     "data": {"group": "frigate-garage", "tag": "a",
                                              "image": "/api/frigate/notifications/a/snapshot.jpg",
                                              "url": "/api/frigate/notifications/a/garage/clip.mp4",
@@ -262,17 +262,23 @@ class AlertsTests(HassTestCase):
         await self.receive(describe("b", "Un colis au jardin.", delivery=True, camera="jardin"),
                            "frigate/tracked_object_update")
         self.assertEqual([(sent["data"]["tag"], sent["message"]) for _, sent in self.sent],
-                         [("first", "person"), ("held", "Un colis au jardin.")])
+                         [("first", "person"), ("held", "Delivery: Un colis au jardin.")])
 
     async def test_a_delivery_rings_again_on_its_sent_alert(self):
+        self.hass.config.language = "fr"
         await self.create_entry(name="Garage")
         mine = self.add_phone("iPhone mtx")
         await self.choose_phones([mine])
+        logged = []
+        self.hass.bus.async_listen("logbook_entry", lambda event: logged.append(event.data))
         await self.receive(review(detections=["a"]))
         await self.receive(describe("a", "Un colis devant la porte.", delivery=True),
                            "frigate/tracked_object_update")
         alert, delivery = (sent for _, sent in self.sent)
-        self.assertEqual(delivery, {**alert, "message": "Un colis devant la porte."})
+        # Labelled: it may ring outside the hours, and the phrase need not say why.
+        self.assertEqual(delivery, {**alert, "message": "Livraison : Un colis devant la porte."})
+        self.assertEqual([entry["message"] for entry in logged],
+                         ["Livraison : Un colis devant la porte."])
 
     async def test_an_alert_whose_person_the_ai_does_not_see_is_withdrawn(self):
         await self.create_entry(name="Garage")
@@ -292,8 +298,7 @@ class AlertsTests(HassTestCase):
                         describe("b", "Du brouillard.", person=False),
                         describe("c", "Une personne ouvre le portail."),
                         describe("d", "Du brouillard.", person=False),
-                        # Without a text, the answer still withdraws.
-                        describe("e", "", person=False),
+                        describe("e", "Du brouillard.", person=False),
                         describe("g", "Du brouillard.", person=False),
                         describe("f", "Une personne passe.")):
             await self.receive(payload, "frigate/tracked_object_update")
@@ -310,6 +315,15 @@ class AlertsTests(HassTestCase):
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(withdrawn[-1]["data"], {"tag": "two people again"})
         self.assertEqual(len(withdrawn), 2)
+
+    async def test_an_answer_without_a_phrase_still_withdraws_its_alert(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(review_id="fog", detections=["a"]))
+        await self.receive(describe("a", "", person=False), "frigate/tracked_object_update")
+        self.assertEqual(self.sent[-1][1], {"message": "clear_notification",
+                                            "data": {"tag": "fog"}})
 
     async def test_a_person_alert_waits_for_the_ai_and_rings_with_its_description(self):
         await self.create_entry(name="Garage")
@@ -441,6 +455,18 @@ class AlertsTests(HassTestCase):
         withdrawn = [sent for _, sent in self.sent if sent["message"] == "clear_notification"]
         self.assertEqual(len(withdrawn), 1)
         self.assertEqual(self.sent[-1][1]["message"], "Une personne ouvre le portail.")
+
+    async def test_a_person_the_ai_saw_is_not_withdrawn_by_its_next_description(self):
+        await self.create_entry(name="Garage")
+        mine = self.add_phone("iPhone mtx")
+        await self.choose_phones([mine])
+        await self.receive(review(review_id="r", detections=["a"]))
+        # The description at the end of tracking may miss the person the first saw.
+        await self.receive(describe("a", "Une personne ouvre le portail."),
+                           "frigate/tracked_object_update")
+        await self.receive(describe("a", "Du brouillard.", person=False),
+                           "frigate/tracked_object_update")
+        self.assertNotIn("clear_notification", [sent["message"] for _, sent in self.sent])
 
     async def test_a_camera_down_for_five_minutes_is_notified_then_its_return(self):
         await self.create_entry(name="Garage")

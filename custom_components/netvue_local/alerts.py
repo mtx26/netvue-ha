@@ -64,6 +64,8 @@ OFFLINE_MESSAGES = {
     "en": ("Camera offline", "Camera back online"),
     "fr": ("Caméra hors ligne", "Caméra de nouveau en ligne"),
 }
+# Starts a delivery's text: it may ring outside the hours, and its phrase need not say why.
+DELIVERY_LABELS = {"en": "Delivery: ", "fr": "Livraison : "}
 # Outages of the cameras, kept while Home Assistant runs: reloading the entry
 # neither notifies one again nor forgets to notify its end.
 OFFLINE_DATA = f"{DOMAIN}_offline"
@@ -83,7 +85,8 @@ class _Review:
     people_only: bool = False  # notified while showing only people
     wait: CALLBACK_TYPE | None = None  # cancels its sending without the AI
     rang: bool = False  # its notification is on the phones
-    nobody: set[str] = field(default_factory=set)  # objects in which the AI saw nobody
+    # Described objects: whether the AI saw a person in one, in any of its descriptions.
+    person_seen: dict[str, bool] = field(default_factory=dict)
     false: bool = False  # the AI saw nobody in its people
     delivered: bool = False  # rang for a delivery
 
@@ -186,20 +189,23 @@ async def async_setup_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not person:
             if review is None:
                 return
-            review.nobody.add(object_id)
-            # A false alert only if it shows people alone, and the AI saw none in any.
-            if review.people_only and review.objects <= review.nobody:
+            review.person_seen.setdefault(object_id, False)
+            # A false alert only if it shows people alone, and the AI never saw one in any.
+            if review.people_only and not any(review.person_seen.get(seen, True)
+                                              for seen in review.objects):
                 review.false, review.seen = True, None
                 if not review.stop_waiting() and review.rang:
                     review.rang = False
                     _send(hass, entry, {"message": "clear_notification", "data": {"tag": tag}})
             return
+        if delivery:
+            description = _in_language(hass, DELIVERY_LABELS) + description
         logbook.async_log_entry(hass, camera_name(hass, entry, camera_id, subentry.title),
                                 description, DOMAIN,
                                 _camera_entity(hass, entry, camera_id))
         if review is not None:
             review.false = False
-            review.nobody.discard(object_id)  # a later description saw the person
+            review.person_seen[object_id] = True
         if not entry.options.get(CONF_ALERT_PHONES):
             return
         delivery = delivery and not (review and review.delivered)
@@ -244,8 +250,7 @@ def setup_offline_alerts(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Notify the chosen phones when a camera's stream stays down, then when it is back."""
     coordinator = entry.runtime_data
     down_since, notified = hass.data.setdefault(OFFLINE_DATA, ({}, set()))
-    offline, online = OFFLINE_MESSAGES.get(hass.config.language.split("-")[0],
-                                           OFFLINE_MESSAGES["en"])
+    offline, online = _in_language(hass, OFFLINE_MESSAGES)
 
     @callback
     def cameras_updated() -> None:
@@ -284,6 +289,11 @@ def _camera_entity(hass: HomeAssistant, entry: ConfigEntry, camera_id: str) -> s
     return next((entity.entity_id
                  for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
                  if entity.domain == "camera" and entity.config_subentry_id == camera_id), None)
+
+
+def _in_language(hass: HomeAssistant, texts: dict):
+    """The texts in Home Assistant's language, else in English."""
+    return texts.get(hass.config.language.split("-")[0], texts["en"])
 
 
 def _send(hass: HomeAssistant, entry: ConfigEntry, notification: dict) -> None:
