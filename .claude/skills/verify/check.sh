@@ -5,9 +5,10 @@
 #   quick (default)  areas touched by uncommitted changes, or by the branch since
 #                    <ref> with --base; every area when nothing changed
 #   full             every area, go test -race ./... and short fuzzing
-# Go integration tests (FFmpeg, E2E) run in CI only: on Windows they fail
-# for environment reasons. Only failing output is printed. Exit status 1 when a
-# step failed, 2 on usage error.
+# Go integration tests (FFmpeg, E2E) run in CI only. Without a local Python
+# with Home Assistant or a C compiler, the HA tests and -race run in Docker
+# (images of docs/testing.md and of the Dockerfile). Only failing output is
+# printed. Exit status 1 when a step failed, 2 on usage error.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
@@ -64,12 +65,22 @@ step() { # step <name> <command...>: run quietly, print the output only on failu
 
 ha_python() { # NETVUE_HA_PYTHON when set, else the first interpreter importing Home Assistant and pytest
   local c candidates=(.venv*/Scripts/python.exe .venv*/bin/python .venv*/bin/python.exe python3 python)
+  command -v docker >/dev/null && candidates+=(.claude/skills/verify/ha-python-docker.sh)
   [ -n "${NETVUE_HA_PYTHON:-}" ] && candidates=("$NETVUE_HA_PYTHON")
   for c in "${candidates[@]}"; do
     { [ -x "$c" ] || command -v "$c" >/dev/null 2>&1; } || continue
     "$c" -c 'import homeassistant, pytest' >/dev/null 2>&1 && { echo "$c"; return 0; }
   done
   return 1
+}
+race_in_docker() { # go test -race in the Dockerfile's Go image, offline, with the host's modules
+  local image cache=${XDG_CACHE_HOME:-$HOME/.cache}/netvue-race-gocache
+  image=$(sed -n 's/^FROM \(golang:[^ ]*\) AS build$/\1/p' Dockerfile)
+  mkdir -p "$cache"
+  docker run --rm --network none --pull never --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e GOCACHE=/gocache -e GOMODCACHE=/gomod -e GOPROXY=off -e GOTOOLCHAIN=local \
+    -v "$cache:/gocache" -v "$(go env GOMODCACHE):/gomod:ro" -v "$PWD:/src:ro" -w /src \
+    "$image" go test -race "$@"
 }
 gofmt_check() { # CRLF-tolerant: core.autocrlf checkouts are not a formatting error
   local f bad=0
@@ -88,13 +99,15 @@ if has go; then
   [ -n "$go_files" ] && step gofmt gofmt_check $go_files
   step "go vet" go vet ./...
   step "go test" go test ./...
+  if [ "$everything" = 1 ] || touched '^go\.(mod|sum)$' || [ -z "$go_files" ]; then race_pkgs=./...; else
+    race_pkgs=$(xargs -r -n 1 dirname <<<"$go_files" | sort -u | sed 's|^|./|'); fi
+  # shellcheck disable=SC2086
   if [ "$(go env CGO_ENABLED)" = 1 ] && command -v "$(go env CC)" >/dev/null; then
-    if [ "$everything" = 1 ] || touched '^go\.(mod|sum)$' || [ -z "$go_files" ]; then race_pkgs=./...; else
-      race_pkgs=$(xargs -r -n 1 dirname <<<"$go_files" | sort -u | sed 's|^|./|'); fi
-    # shellcheck disable=SC2086
     step "go test -race $(echo $race_pkgs)" go test -race $race_pkgs
+  elif command -v docker >/dev/null; then
+    step "go test -race $(echo $race_pkgs) (Docker)" race_in_docker $race_pkgs
   else
-    results+=("skip  go test -race (cgo or C compiler unavailable)")
+    results+=("skip  go test -race (no C compiler, no Docker)")
   fi
   [ "$mode" = full ] && step "fuzz 10000x per target" bash scripts/ci/fuzz.sh 10000x
 fi

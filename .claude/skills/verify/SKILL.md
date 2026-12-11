@@ -17,8 +17,11 @@ bash .claude/skills/verify/check.sh $ARGUMENTS
 - `--base origin/main` : zones touchées par la branche depuis `origin/main`.
 - `full` : toutes les zones, `go test -race ./...` et fuzz `10000x` par cible.
   Environ 25 minutes : le lancer en arrière-plan (`run_in_background`).
-- Les tests d'intégration Go (FFmpeg, MediaMTX, E2E) ne tournent qu'en CI
-  Linux : sous Windows, ils échouent pour des raisons d'environnement.
+- Les tests d'intégration Go (FFmpeg, MediaMTX, E2E) ne tournent qu'en CI.
+- Sans Python local avec Home Assistant, ruff et pytest tournent dans l'image
+  `netvue-ha-test` (à construire selon `docs/testing.md`, `NETVUE_HA_IMAGE`
+  pour une autre) ; sans compilateur C, `-race` tourne dans l'image Go du
+  `Dockerfile` (déjà téléchargée, hors réseau).
 
 Le script n'affiche que les échecs, puis un résumé `ok` / `FAIL` / `skip`.
 
